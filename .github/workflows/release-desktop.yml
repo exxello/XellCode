@@ -256,15 +256,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          major="$(xcodebuild -version | awk '/^Xcode /{split($2, v, "."); print v[1]; exit}')"
+          xcode_version="$(xcodebuild -version)"
+          echo "$xcode_version"
+          major="$(printf '%s\n' "$xcode_version" | awk '/^Xcode /{split($2, v, "."); print v[1]}')"
           if [[ "${major:-0}" -lt 26 ]]; then
             xcode="$(python3 -c 'import glob, re; xs=glob.glob("/Applications/Xcode_26*.app"); print(max(xs, key=lambda s:[int(n) for n in re.findall(r"\d+", s)]) if xs else "")')"
             if [[ -n "$xcode" ]]; then
               echo "Selecting $xcode for Apple Speech helper..."
               sudo xcode-select -s "$xcode/Contents/Developer"
+              xcodebuild -version
             fi
           fi
-          xcodebuild -version
 
       - name: Setup Rust
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true' || (inputs.platform == 'linux' && steps.capture_helper_cache.outputs.cache-hit != 'true')
@@ -462,7 +464,15 @@ jobs:
           # The executable bundles the server again, so it needs the same stamp
           # as release.yml's JS bundle.
           T3CODE_TELEMETRY_CHANNEL: ${{ github.repository == 'pingdotgg/t3code' && inputs.release_channel || 'dev' }}
-        run: node apps/server/scripts/cli.ts build-exe --verbose ${{ inputs.platform == 'win' && format('--target win-{0}', inputs.arch) || '' }}
+        run: |
+          set -euo pipefail
+          target_args=()
+          if [[ "${{ inputs.platform }}" == "win" ]]; then
+            target_args=(--target "win-${{ inputs.arch }}")
+          elif [[ "${{ inputs.platform }}" == "mac" && ( ( "${{ inputs.arch }}" == "arm64" && "${{ runner.arch }}" != "ARM64" ) || ( "${{ inputs.arch }}" == "x64" && "${{ runner.arch }}" != "X64" ) ) ]]; then
+            target_args=(--target "darwin-${{ inputs.arch }}")
+          fi
+          node apps/server/scripts/cli.ts build-exe --verbose ${target_args[@]+"${target_args[@]}"}
 
       - name: Import macOS signing certificate for the CLI archive
         if: inputs.cli_archive && inputs.platform == 'mac'
@@ -561,7 +571,7 @@ jobs:
             ${extra_args[@]+"${extra_args[@]}"}
 
       - name: Smoke-test CLI archive
-        if: inputs.cli_archive && inputs.verify_runner == '' && (inputs.platform != 'win' || runner.os == 'Windows')
+        if: inputs.cli_archive && inputs.verify_runner == '' && (inputs.platform != 'win' || runner.os == 'Windows') && (inputs.platform != 'mac' || inputs.arch == 'x64' || runner.arch == 'ARM64')
         shell: bash
         run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ inputs.version }}"
 
