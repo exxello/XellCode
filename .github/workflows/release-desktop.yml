@@ -251,6 +251,21 @@ jobs:
             sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
           fi
 
+      - name: Select Xcode 26+
+        if: inputs.platform == 'mac'
+        shell: bash
+        run: |
+          set -euo pipefail
+          major="$(xcodebuild -version | awk '/^Xcode /{split($2, v, "."); print v[1]; exit}')"
+          if [[ "${major:-0}" -lt 26 ]]; then
+            xcode="$(python3 -c 'import glob, re; xs=glob.glob("/Applications/Xcode_26*.app"); print(max(xs, key=lambda s:[int(n) for n in re.findall(r"\d+", s)]) if xs else "")')"
+            if [[ -n "$xcode" ]]; then
+              echo "Selecting $xcode for Apple Speech helper..."
+              sudo xcode-select -s "$xcode/Contents/Developer"
+            fi
+          fi
+          xcodebuild -version
+
       - name: Setup Rust
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true' || (inputs.platform == 'linux' && steps.capture_helper_cache.outputs.cache-hit != 'true')
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master

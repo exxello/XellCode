@@ -174,7 +174,7 @@ jobs:
       relay_client_tracing: false
       bundle_job: Build JS bundle
       label: macOS arm64
-      runner: macos-26
+      runner: macos-15
       platform: mac
       target: dmg
       arch: arm64
@@ -195,7 +195,7 @@ jobs:
       relay_client_tracing: false
       bundle_job: Build JS bundle
       label: macOS x64
-      runner: macos-26
+      runner: macos-26-intel
       platform: mac
       target: dmg
       arch: x64
