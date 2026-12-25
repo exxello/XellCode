@@ -105,16 +105,20 @@ on:
         default: true
         type: boolean
       clerk_publishable_key:
-        required: true
+        required: false
+        default: ""
         type: string
       clerk_jwt_template:
-        required: true
+        required: false
+        default: ""
         type: string
       clerk_cli_oauth_client_id:
-        required: true
+        required: false
+        default: ""
         type: string
       relay_url:
-        required: true
+        required: false
+        default: ""
         type: string
 
 # electron-builder leaves the default arch (x64) out of the unpacked app's
@@ -132,8 +136,8 @@ jobs:
     name: Build ${{ inputs.label }}
     runs-on: ${{ inputs.runner }}
     # Windows waits for the Linux CLI archive inside its own budget (see
-    # "Wait for Linux CLI archive"), so it gets that wait on top of the usual 30.
-    timeout-minutes: ${{ inputs.platform == 'win' && 70 || 30 }}
+    # "Wait for Linux CLI archive"), so it gets that wait on top of the usual 60.
+    timeout-minutes: ${{ inputs.platform == 'win' && 90 || 60 }}
     env:
       T3CODE_CLERK_PUBLISHABLE_KEY: ${{ inputs.clerk_publishable_key }}
       T3CODE_CLERK_JWT_TEMPLATE: ${{ inputs.clerk_jwt_template }}
@@ -291,8 +295,14 @@ jobs:
       - name: Install jsign
         if: inputs.platform == 'win'
         shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
         run: |
           set -euo pipefail
+          if [[ -z "$AZURE_CLIENT_ID" ]]; then
+            echo "Skipping jsign (Azure Trusted Signing disabled)."
+            exit 0
+          fi
           dir="$RUNNER_TEMP/jsign"
           mkdir -p "$dir"
           curl -fsSL --retry 3 --retry-all-errors -o "$dir/jsign.jar" https://github.com/ebourg/jsign/releases/download/7.6/jsign-7.6.jar
@@ -536,7 +546,7 @@ jobs:
             ${extra_args[@]+"${extra_args[@]}"}
 
       - name: Smoke-test CLI archive
-        if: inputs.cli_archive && inputs.verify_runner == ''
+        if: inputs.cli_archive && inputs.verify_runner == '' && (inputs.platform != 'win' || runner.os == 'Windows')
         shell: bash
         run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ inputs.version }}"
 
@@ -795,7 +805,11 @@ jobs:
             appimage=$(ls "$GITHUB_WORKSPACE"/release/*.AppImage)
             chmod +x "$appimage"
             (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null)
-            xvfb-run -a "${check[@]}" --executable "$RUNNER_TEMP/squashfs-root/t3code"
+            app_bin="$RUNNER_TEMP/squashfs-root/xellcode"
+            if [[ ! -x "$app_bin" ]]; then
+              app_bin="$RUNNER_TEMP/squashfs-root/t3code"
+            fi
+            xvfb-run -a "${check[@]}" --executable "$app_bin"
           fi
 
       - name: Upload launch check output
