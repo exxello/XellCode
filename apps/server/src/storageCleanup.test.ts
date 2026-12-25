@@ -40,10 +40,17 @@ import {
 } from "@t3tools/contracts/settings";
 import type { TerminalSummary } from "@t3tools/contracts/terminal";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as CheckpointCaptureIndex from "@t3tools/vcs-git/server/checkpointCaptureIndex";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
-import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
-import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import {
+  layerGitVcsDriver,
+  makeVcsDriverRegistryFromGitDriver,
+} from "./vcs/testing/gitPluginTestLayer.ts";
+import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { approveLayoutCommands, layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import * as GitManager from "./git/GitManager.ts";
@@ -378,6 +385,7 @@ const cleanupFixture = (
     yield* command(repo, ["worktree", "add", "-b", "feature", worktree]);
     let settings: import("@t3tools/contracts/settings").ServerSettings = {
       ...DEFAULT_SERVER_SETTINGS,
+      enabledVcsPlugins: { git: true },
       storageCleanup,
     };
     let threads = [shell({ branch: "feature", worktreePath: worktree })];
@@ -409,22 +417,27 @@ const cleanupFixture = (
     const threadCommands = yield* ThreadCommandExecutor.make;
     const activated = yield* Deferred.make<void>();
     const context = yield* Layer.build(StorageCleanup.layer).pipe(
-      Effect.provideService(GitVcsDriver.GitVcsDriver, {
-        ...git,
-        execute: (input) =>
-          Effect.gen(function* () {
-            gitInspections++;
-            if (input.args[0] === "status") statusCommands++;
-            // Inject the edit after cleanup's inspections, just before removal checks status.
-            if (editBeforeRemoval && input.args.includes("--porcelain"))
-              yield* fs.writeFileString(`${worktree}/tracked.txt`, "late edit\n");
-            return yield* git.execute(input);
-          }),
-        listWorktreePaths: (cwd, include) => {
-          worktreeListCalls.push({ cwd, include });
-          return git.listWorktreePaths(cwd, include);
-        },
-      }),
+      Effect.provideService(
+        VcsDriverRegistry.VcsDriverRegistry,
+        makeVcsDriverRegistryFromGitDriver({
+          ...git,
+          execute: (input) =>
+            Effect.gen(function* () {
+              gitInspections++;
+              if (input.args[0] === "status") statusCommands++;
+              // Inject the edit after cleanup's inspections, just before removal checks status.
+              if (editBeforeRemoval && input.args.includes("--porcelain"))
+                yield* fs
+                  .writeFileString(`${worktree}/tracked.txt`, "late edit\n")
+                  .pipe(Effect.orDie);
+              return yield* git.execute(input);
+            }),
+          listWorktreePaths: (cwd, include) => {
+            worktreeListCalls.push({ cwd, include });
+            return git.listWorktreePaths(cwd, include);
+          },
+        }),
+      ),
       Effect.provideService(Settings.ServerSettingsService, {
         getSettings: Effect.sync(() => settings),
         subscribeChanges: Effect.succeed(Stream.empty),
@@ -740,7 +753,8 @@ const withBigFiles = (onWalk: () => Effect.Effect<unknown> = () => Effect.void) 
       }),
     );
   });
-const cleanupTestLayer = GitVcsDriver.layer.pipe(
+const cleanupTestLayer = layerGitVcsDriver.pipe(
+  Layer.provide(VcsProcess.layer),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "storage-cleanup-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );

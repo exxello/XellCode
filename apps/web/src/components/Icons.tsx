@@ -78,6 +78,43 @@ export const GitIcon: Icon = (props) => (
   </svg>
 );
 
+export const LoreIcon: Icon = (props) => (
+  <svg {...props} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path
+      d="M12 2.5 4 7v10l8 4.5 8-4.5V7l-8-4.5Z"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M8.5 9.25V15.5h6.5"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const PerforceIcon: Icon = (props) => (
+  <svg {...props} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path
+      d="M12 2.5 4.2 7v10L12 21.5 19.8 17V7L12 2.5Z"
+      stroke="#4040FF"
+      strokeWidth="1.75"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M8.5 16V8.5h3.75a2.4 2.4 0 0 1 0 4.8H8.5"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <circle cx="15.75" cy="15.75" r="1.35" fill="#4040FF" />
+  </svg>
+);
+
 export const JujutsuIcon: Icon = (props) => {
   const groupId = `${useId().replaceAll(":", "")}-jj-a`;
 

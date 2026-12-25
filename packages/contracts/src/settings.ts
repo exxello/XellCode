@@ -82,6 +82,7 @@ import {
   McpServerProjectOverrides,
   McpServers,
 } from "./agentTools.ts";
+import { VcsDriverKind } from "./vcs.ts";
 
 export const TimestampFormat = Schema.Literals(["locale", "12-hour", "24-hour"]);
 export type TimestampFormat = typeof TimestampFormat.Type;
@@ -433,18 +434,8 @@ export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination
 
 export const TelemetryTier = Schema.Literals(["off", "minimal", "full"]);
 export type TelemetryTier = typeof TelemetryTier.Type;
-export const isTelemetryTier = Schema.is(TelemetryTier);
-export const DEFAULT_TELEMETRY_TIER: TelemetryTier = "minimal";
-
-const TELEMETRY_TIER_RANK = { off: 0, minimal: 1, full: 2 } as const satisfies Record<
-  TelemetryTier,
-  number
->;
-/** The tier that collects less. */
-export const lowerTelemetryTier = (a: TelemetryTier, b: TelemetryTier): TelemetryTier =>
-  TELEMETRY_TIER_RANK[a] <= TELEMETRY_TIER_RANK[b] ? a : b;
-export const isTelemetryTierBelow = (a: TelemetryTier, b: TelemetryTier): boolean =>
-  TELEMETRY_TIER_RANK[a] < TELEMETRY_TIER_RANK[b];
+const isTelemetryTier = Schema.is(TelemetryTier);
+const DEFAULT_TELEMETRY_TIER: TelemetryTier = "off";
 
 /**
  * A saved tier. Only a missing key reads the default. A value this build cannot read may be a
@@ -1339,6 +1330,8 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "speechProjectCustomWords",
   "mcpServers",
   "disabledSkills",
+  "enabledVcsPlugins",
+  "defaultVcsPlugin",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1383,6 +1376,9 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
+  // Sparse: merged per plugin kind over the environment's enabledVcsPlugins map.
+  enabledVcsPlugins: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
+  defaultVcsPlugin: Schema.optionalKey(Schema.NullOr(VcsDriverKind)),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1410,6 +1406,7 @@ const NULLABLE_PROJECT_SETTINGS_OVERRIDES: ReadonlySet<ProjectScopedServerSettin
   "reviewGuideModelSelection",
   "pullRequestMergeMethod",
   "sidebarAutoSettleAfterDays",
+  "defaultVcsPlugin",
 ]);
 
 /** Free bytes from which a database is worth reclaiming, offline or by faster automatic shrinking. */
@@ -1558,9 +1555,7 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("paragraph" as const)),
   ),
   agentFeedback: Schema.Struct({
-    mode: AgentFeedbackMode.pipe(
-      Schema.withDecodingDefaultKey(Effect.succeed("on-request" as const)),
-    ),
+    mode: AgentFeedbackMode.pipe(Schema.withDecodingDefaultKey(Effect.succeed("off" as const))),
   }).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** This host's telemetry choice. Set it through `server.setTelemetryTier`, which checks locks. */
   telemetryTier: SavedTelemetryTier,
@@ -1683,7 +1678,7 @@ export const ServerSettings = Schema.Struct({
   backgroundCompactionEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
-  /** T3 Code's command servers that start with every session; the others start on first use. */
+  /** XellCode's command servers that start with every session; the others start on first use. */
   eagerMcpServers: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** MCP servers whose sign-in notice the user turned off; new threads no longer show it. */
   dismissedMcpSignIns: Schema.Array(Schema.String).pipe(
@@ -1795,6 +1790,18 @@ export const ServerSettings = Schema.Struct({
   /** Hosts the add and publish project pickers offer, by kind. An unset host is off, except the default one. */
   offeredSourceControlProviders: Schema.Record(Schema.String, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  /** VCS plugins enabled on this environment by kind (e.g. `{ git: true, lore: true }`). Unset kinds fall back to each plugin's defaultEnabled (Git defaults to false, Lore defaults to true). */
+  enabledVcsPlugins: Schema.Record(Schema.String, Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  /** Preferred VCS plugin kind for repository initialization and auto-detection tie-breaking. */
+  defaultVcsPlugin: Schema.NullOr(VcsDriverKind).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** External VCS plugin module paths or package specifiers loaded dynamically at runtime. */
+  vcsPluginModules: Schema.Array(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
   ),
   // User-chosen ids preserve rows across edits; undecodable entries round-trip untouched.
   usageLimitSources: Schema.Record(UsageLimitSourceId, UsageLimitSourceConfig).pipe(
@@ -2519,6 +2526,9 @@ export const ServerSettingsPatch = Schema.Struct({
   /** Merges per host, replacing patched fields whole; redaction markers retain secrets, empty secrets remove them. A non-empty token map keeps the saved tokens of hosts it omits; an empty map clears them all. */
   sourceControlHosts: Schema.optionalKey(Schema.Record(Schema.String, SourceControlHostSettings)),
   offeredSourceControlProviders: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
+  enabledVcsPlugins: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
+  defaultVcsPlugin: Schema.optionalKey(Schema.NullOr(VcsDriverKind)),
+  vcsPluginModules: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   // Replace whole maps to avoid half-merged driver configs.
   providerInstances: Schema.optionalKey(Schema.Record(ProviderInstanceId, ProviderInstanceConfig)),
   // Merge per source to avoid racing other edits; null removes an entry.

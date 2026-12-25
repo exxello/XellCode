@@ -16,6 +16,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { GitCommandError } from "@t3tools/contracts/git";
@@ -46,6 +47,7 @@ import type { ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -87,7 +89,8 @@ import {
 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { makeVcsDriverRegistryFromGitDriver } from "../vcs/testing/gitPluginTestLayer.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -382,6 +385,7 @@ const layerMcpSupportBase = McpToolkitSupport.makeMcpTestBaseLayer({
   prefix: "t3-mcp-service-support-",
   name: "mcp-service-support",
   environmentDescriptor: defaultEnvDescriptor,
+  settings: { enabledVcsPlugins: { git: true } },
 });
 
 type McpSupportBase = Layer.Success<typeof layerMcpSupportBase>;
@@ -417,7 +421,15 @@ const layerOrchestratorMcp = (
     OrchestratorMcpService.layer;
   if (overrides.settings !== undefined) {
     layer = layer.pipe(
-      Layer.provide(ServerSettings.layerTest(overrides.settings).pipe(Layer.orDie)),
+      Layer.provide(
+        ServerSettings.layerTest({
+          ...overrides.settings,
+          enabledVcsPlugins: {
+            git: true,
+            ...overrides.settings.enabledVcsPlugins,
+          },
+        }).pipe(Layer.orDie),
+      ),
     );
   }
   if (overrides.providers !== undefined || overrides.wrapProviderRegistry !== undefined) {
@@ -466,7 +478,34 @@ const layerOrchestratorMcp = (
     const wrap = overrides.wrapGit;
     layer = layer.pipe(
       Layer.provide(
-        Layer.effect(GitVcsDriver.GitVcsDriver, Effect.map(GitVcsDriver.GitVcsDriver, wrap)),
+        Layer.effect(
+          VcsDriverRegistry.VcsDriverRegistry,
+          Effect.map(GitVcsDriver.GitVcsDriver, (real) => {
+            const registry = makeVcsDriverRegistryFromGitDriver(wrap(real));
+            const handleFor = (cwd: string) =>
+              registry.get("git").pipe(
+                Effect.map((driver): VcsDriverRegistry.VcsDriverHandle => ({
+                  kind: "git",
+                  repository: {
+                    kind: "git",
+                    rootPath: TrimmedNonEmptyString.make(cwd),
+                    metadataPath: null,
+                    freshness: {
+                      observedAt: EPOCH,
+                      source: "live-local",
+                      expiresAt: Option.none(),
+                    },
+                  },
+                  driver,
+                })),
+              );
+            return VcsDriverRegistry.VcsDriverRegistry.of({
+              ...registry,
+              detect: ({ cwd }) => handleFor(cwd),
+              resolve: ({ cwd }) => handleFor(cwd),
+            });
+          }),
+        ),
       ),
     );
   }
@@ -513,7 +552,13 @@ const layerIsolatedMcpEnvironment = (options: {
     prefix: `t3-${options.name}-`,
   }).pipe(Layer.provide(NodeServices.layer));
   const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
-  const layerSettings = ServerSettings.layerTest(options.settings ?? {});
+  const layerSettings = ServerSettings.layerTest({
+    ...options.settings,
+    enabledVcsPlugins: {
+      git: true,
+      ...options.settings?.enabledVcsPlugins,
+    },
+  });
   const layerAdapters = ProviderAdapterRegistry.layerFromAdapters(options.adapters);
   const layerStores = Layer.mergeAll(
     EventStore.layer,

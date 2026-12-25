@@ -1,3 +1,8 @@
+import {
+  BUILT_IN_VCS_DEFINITIONS,
+  isVcsPluginEnabled,
+  toggleVcsPluginMap,
+} from "@t3tools/client-runtime/vcs-plugins";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../components/EnvironmentMachineSymbol";
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
@@ -78,7 +83,12 @@ const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettin
     "sidebarAutoSettleOnMerge",
     "sidebarAutoSettleAfterDays",
   ],
-  "source-control": ["defaultAutoPull", "removeAgentCreditsOnMerge"],
+  "source-control": [
+    "enabledVcsPlugins",
+    "defaultVcsPlugin",
+    "defaultAutoPull",
+    "removeAgentCreditsOnMerge",
+  ],
   worktrees: [
     "newWorktreesStartFromOrigin",
     "worktreeSubmodules",
@@ -540,7 +550,71 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
 
             {props.page === "source-control" ? (
               <>
-                {projectSelected ? null : (
+                {projectSelected ? (
+                  <>
+                    <SettingsSection title={gt`Version control plugins`}>
+                      {BUILT_IN_VCS_DEFINITIONS.map((definition) => {
+                        const enabledMap = uniform("enabledVcsPlugins") ?? undefined;
+                        const enabled = isVcsPluginEnabled(
+                          definition.kind,
+                          enabledMap,
+                          definition.defaultEnabled,
+                        );
+                        return (
+                          <SettingsSwitchRow
+                            key={`project-vcs:${definition.kind}`}
+                            icon="arrow.triangle.branch"
+                            label={gt`${{ label: definition.label }} plugin`}
+                            subtitle={definition.description}
+                            value={enabled}
+                            disabled={disabledFor("enabledVcsPlugins")}
+                            onValueChange={(value) =>
+                              write({
+                                enabledVcsPlugins: toggleVcsPluginMap(
+                                  enabledMap,
+                                  definition.kind,
+                                  value,
+                                ),
+                              })
+                            }
+                          />
+                        );
+                      })}
+                    </SettingsSection>
+                    <SettingsSection title={gt`Default version control`}>
+                      <SettingsChoiceRow
+                        label={gt`Automatic`}
+                        description={gt`Use the first enabled version control plugin for this project.`}
+                        selected={
+                          !isMixed("defaultVcsPlugin") && uniform("defaultVcsPlugin") === null
+                        }
+                        separated={false}
+                        disabled={disabledFor("defaultVcsPlugin")}
+                        onPress={() => write({ defaultVcsPlugin: null })}
+                      />
+                      {BUILT_IN_VCS_DEFINITIONS.filter((definition) =>
+                        isVcsPluginEnabled(
+                          definition.kind,
+                          uniform("enabledVcsPlugins") ?? undefined,
+                          definition.defaultEnabled,
+                        ),
+                      ).map((definition) => (
+                        <SettingsChoiceRow
+                          key={`project-default-vcs:${definition.kind}`}
+                          label={definition.label}
+                          description={definition.description}
+                          selected={
+                            !isMixed("defaultVcsPlugin") &&
+                            uniform("defaultVcsPlugin") === definition.kind
+                          }
+                          separated
+                          disabled={disabledFor("defaultVcsPlugin")}
+                          onPress={() => write({ defaultVcsPlugin: definition.kind })}
+                        />
+                      ))}
+                    </SettingsSection>
+                  </>
+                ) : (
                   <SourceControlProvidersSection
                     environments={selectedTargets}
                     canWrite={(environmentId) => writableEnvironments.has(environmentId)}
@@ -742,7 +816,7 @@ const AGENT_FEEDBACK_CHOICES: ReadonlyArray<{
   {
     mode: "auto",
     label: msg("Automatic"),
-    description: msg("Agents also report T3 Code problems they hit on their own."),
+    description: msg("Agents also report XellCode problems they hit on their own."),
   },
 ];
 

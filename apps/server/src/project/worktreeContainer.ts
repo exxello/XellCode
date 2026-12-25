@@ -1,10 +1,11 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as ProcessRunner from "../processRunner.ts";
-import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 
 export const parseGitfileTarget = (contents: string): string | undefined => {
   const prefix = "gitdir: ";
@@ -13,23 +14,45 @@ export const parseGitfileTarget = (contents: string): string | undefined => {
   return target === "" ? undefined : target;
 };
 
+const REPOSITORY_SELECTORS = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+]);
+
+function gitProbeEnv(inherited: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+  const isWin = platform === "win32";
+  const result: NodeJS.ProcessEnv = {};
+  for (const name in inherited) {
+    if (REPOSITORY_SELECTORS.has(isWin ? name.toUpperCase() : name)) {
+      result[name] = undefined;
+    }
+  }
+  const rawCount = inherited.GIT_CONFIG_COUNT;
+  const count = rawCount && /^\d+$/.test(rawCount) ? Number.parseInt(rawCount, 10) : 0;
+  result.GIT_CONFIG_COUNT = String(count + 1);
+  result[`GIT_CONFIG_KEY_${count}`] = "safe.bareRepository";
+  result[`GIT_CONFIG_VALUE_${count}`] = "explicit";
+  return result;
+}
+
 const splitNul = (stdout: string) => stdout.split("\0").filter((entry) => entry !== "");
 
 /**
- * Whether a folder only holds a repository's metadata and worktrees: its `.git` file points at
+ * Whether a folder only holds a Git repository's metadata and worktrees: its `.git` file points at
  * metadata inside it, a linked worktree lives inside it, and either the repository is bare or it
- * has commits but no index. A checkout whose tracked files are all deleted keeps its index, and a
- * fresh one has no commit. Anything this cannot establish answers false.
+ * has commits but no index. Returns false immediately when the Git VCS plugin is disabled.
  */
 export const makeIsWorktreeContainer = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const platform = yield* HostProcess.Platform;
-  const env = {
-    ...unsetInheritedRepositoryEnv(process.env, platform),
-    ...explicitBareRepositoryEnv(process.env, platform),
-  };
+  const vcsRegistryOpt = yield* Effect.serviceOption(VcsDriverRegistry.VcsDriverRegistry);
+  const env = gitProbeEnv(process.env, platform);
 
   const realPath = (target: string) => fileSystem.realPath(target).pipe(Effect.option);
   const isInside = (parent: string, child: string) => {
@@ -43,6 +66,13 @@ export const makeIsWorktreeContainer = Effect.gen(function* () {
   };
 
   return Effect.fn("ProjectService.isWorktreeContainer")(function* (workspaceRoot: string) {
+    if (Option.isSome(vcsRegistryOpt)) {
+      const gitEnabled = yield* vcsRegistryOpt.value
+        .isEnabled("git", workspaceRoot)
+        .pipe(Effect.orElseSucceed(() => false));
+      if (!gitEnabled) return false;
+    }
+
     // A `.git` directory is an ordinary checkout, so only a gitfile costs any Git process.
     const gitfileTarget = yield* fileSystem.readFileString(path.join(workspaceRoot, ".git")).pipe(
       Effect.map(parseGitfileTarget),

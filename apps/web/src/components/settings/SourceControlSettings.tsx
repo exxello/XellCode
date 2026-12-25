@@ -1,5 +1,5 @@
 import { RefreshIcon } from "~/components/ui/refresh-icon";
-import { ChevronDownIcon } from "lucide-react";
+import { BoxesIcon, ChevronDownIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { useState, type ReactNode } from "react";
@@ -30,12 +30,14 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "../ui/empty";
+import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Skeleton } from "../ui/skeleton";
 import { Switch } from "../ui/switch";
 import { mSource, msg, T, useGT, useMessages, Var } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
 
-import { GitIcon, JujutsuIcon, type Icon } from "../Icons";
+import { GitIcon, JujutsuIcon, LoreIcon, PerforceIcon, type Icon } from "../Icons";
 import { IssueTrackerSettings } from "./IssueTrackerSettings";
 import { SourceControlHostSettings } from "./SourceControlHostSettings";
 import { SourceControlAccountSettings } from "./SourceControlAccountSettings";
@@ -54,6 +56,15 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { sourceControlInstallHintText } from "@t3tools/client-runtime/contract-labels";
 import { isSourceControlProviderOffered } from "@t3tools/client-runtime/operations/projects";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import {
+  addVcsPluginModule,
+  isVcsDiscoveryItemEnabled,
+  removeVcsPluginModule,
+  resolveEffectiveDefaultVcsPlugin,
+  toggleVcsPluginMap,
+  vcsCapabilitySummaryLabels,
+  vcsDiscoveryItemSummary,
+} from "@t3tools/client-runtime/vcs-plugins";
 import { sourceControlIcon } from "~/sourceControlPresentation";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -63,6 +74,8 @@ const EMPTY_DISCOVERY_RESULT: SourceControlDiscoveryResult = {
 };
 
 const VCS_ICONS: Partial<Record<VcsDriverKind, Icon>> = {
+  lore: LoreIcon,
+  perforce: PerforceIcon,
   git: GitIcon,
   jj: JujutsuIcon,
 };
@@ -110,13 +123,17 @@ function RedactedAccount(props: { readonly account: string | null }) {
   );
 }
 
-function itemStatusDot(item: VcsDiscoveryItem | SourceControlProviderDiscoveryItem): string {
+function itemStatusDot(
+  item: VcsDiscoveryItem | SourceControlProviderDiscoveryItem,
+  vcsEnabled?: boolean,
+): string {
   if (isVcsNotReady(item)) return "bg-muted-foreground/35";
   if (isProviderDiscoveryItem(item)) {
     return item.status === "available" && item.auth.status === "authenticated"
       ? "bg-success"
       : "bg-muted-foreground/35";
   }
+  if (vcsEnabled === false) return "bg-muted-foreground/35";
   if (item.status !== "available") return "bg-warning";
   return "bg-success";
 }
@@ -124,19 +141,24 @@ function itemStatusDot(item: VcsDiscoveryItem | SourceControlProviderDiscoveryIt
 function sourceControlItemIcon(
   item: VcsDiscoveryItem | SourceControlProviderDiscoveryItem,
 ): ReactNode {
-  const host = isProviderDiscoveryItem(item) ? sourceControlClients.find(item.kind) : undefined;
-  const Icon = isProviderDiscoveryItem(item)
-    ? host && sourceControlIcon(host)
-    : VCS_ICONS[item.kind];
-  return Icon ? <Icon className="size-4.5 text-foreground/80" aria-hidden /> : null;
+  if (isProviderDiscoveryItem(item)) {
+    const host = sourceControlClients.find(item.kind);
+    const Icon = host && sourceControlIcon(host);
+    return Icon ? <Icon className="size-4.5 text-foreground/80" aria-hidden /> : null;
+  }
+  const Icon = VCS_ICONS[item.kind];
+  if (Icon) return <Icon className="size-4.5 text-foreground/80" aria-hidden />;
+  return <BoxesIcon className="size-4.5 text-foreground/80" aria-hidden />;
 }
 
 function SourceControlItemMark({
   item,
+  vcsEnabled,
 }: {
   readonly item: VcsDiscoveryItem | SourceControlProviderDiscoveryItem;
+  readonly vcsEnabled?: boolean | undefined;
 }) {
-  const dotClassName = itemStatusDot(item);
+  const dotClassName = itemStatusDot(item, vcsEnabled);
   const icon = sourceControlItemIcon(item);
 
   if (!icon) {
@@ -161,24 +183,20 @@ function itemSummary({
   item,
   auth,
   authAccount,
+  vcsEnabled,
   resolve,
 }: {
   readonly item: VcsDiscoveryItem | SourceControlProviderDiscoveryItem;
   readonly auth: SourceControlProviderAuth | null;
   readonly authAccount: string | null;
+  readonly vcsEnabled?: boolean | undefined;
   readonly resolve: MessageResolver;
 }) {
-  const installHint = sourceControlInstallHintText(item.installHint, resolve);
-  if (isVcsNotReady(item)) {
-    return (
-      <span>
-        <T>
-          Support for <Var>{item.label}</Var> is coming soon.
-        </T>
-      </span>
-    );
+  if (!isProviderDiscoveryItem(item)) {
+    return <span>{vcsDiscoveryItemSummary(item, vcsEnabled ?? item.enabled, resolve)}</span>;
   }
 
+  const installHint = sourceControlInstallHintText(item.installHint, resolve);
   if (item.status !== "available") {
     return (
       <span>
@@ -269,11 +287,18 @@ function itemSummary({
 function DiscoveryItemRow({
   item,
   offered,
+  vcsPlugin,
   children,
 }: {
   readonly item: VcsDiscoveryItem | SourceControlProviderDiscoveryItem;
-  /** A provider's switch chooses whether the project pickers offer it; a VCS switch only reports. */
+  /** A provider's switch chooses whether the project pickers offer it. */
   readonly offered?: {
+    readonly checked: boolean;
+    readonly disabled: boolean;
+    readonly onChange: (checked: boolean) => void;
+  };
+  /** A VCS plugin's switch enables or disables that version control driver on the server. */
+  readonly vcsPlugin?: {
     readonly checked: boolean;
     readonly disabled: boolean;
     readonly onChange: (checked: boolean) => void;
@@ -286,6 +311,11 @@ function DiscoveryItemRow({
   const auth = isProviderDiscoveryItem(item) ? item.auth : null;
   const authStatus = auth ? authPresentation(auth, messages) : null;
   const authAccount = auth ? optionLabel(auth.account) : null;
+  const vcsCapabilities = isProviderDiscoveryItem(item)
+    ? []
+    : vcsCapabilitySummaryLabels(item.capabilities, messages);
+  const vcsSource = !isProviderDiscoveryItem(item) ? item.source : undefined;
+  const vcsDescription = !isProviderDiscoveryItem(item) ? item.description : undefined;
   const [isExpanded, setIsExpanded] = useState(false);
   const hasDetails = children !== undefined;
   const searchTargetId = useSettingsSearchTargetId();
@@ -300,16 +330,21 @@ function DiscoveryItemRow({
     <div
       className={cn(
         "first:rounded-t-xl last:rounded-b-xl transition-colors hover:bg-muted/20",
-        isVcsNotReady(item) && "opacity-80",
+        (isVcsNotReady(item) || vcsPlugin?.checked === false) && "opacity-80",
       )}
     >
       <div className="px-3 py-3 sm:px-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <SourceControlItemMark item={item} />
+              <SourceControlItemMark item={item} vcsEnabled={vcsPlugin?.checked} />
               <span className="truncate text-sm font-medium text-foreground">{item.label}</span>
               {version ? <code className="text-xs text-muted-foreground">{version}</code> : null}
+              {vcsSource === "external" ? (
+                <Badge variant="outline" size="sm">
+                  <T>External plugin</T>
+                </Badge>
+              ) : null}
               {isVcsNotReady(item) ? (
                 <Badge variant="warning" size="sm">
                   <T>Coming Soon</T>
@@ -322,8 +357,26 @@ function DiscoveryItemRow({
               ) : null}
             </div>
             <p className="flex min-w-0 flex-wrap items-center gap-x-1 text-xs leading-normal text-muted-foreground/80">
-              {itemSummary({ item, auth, authAccount, resolve: messages })}
+              {itemSummary({
+                item,
+                auth,
+                authAccount,
+                vcsEnabled: vcsPlugin?.checked,
+                resolve: messages,
+              })}
             </p>
+            {vcsDescription ? (
+              <p className="text-xs leading-normal text-muted-foreground/75">{vcsDescription}</p>
+            ) : null}
+            {vcsCapabilities.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                {vcsCapabilities.map((label) => (
+                  <Badge key={label} variant="secondary" size="sm">
+                    {label}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
           </div>
           <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
             {hasDetails ? (
@@ -355,11 +408,21 @@ function DiscoveryItemRow({
                   </>
                 }
               />
-            ) : !isVcsNotReady(item) ? (
-              <Switch
-                checked={item.status === "available"}
-                disabled
-                aria-label={gt`${{ label: item.label }} availability`}
+            ) : vcsPlugin && !isVcsNotReady(item) ? (
+              <SharedTooltipTrigger
+                render={
+                  <Switch
+                    checked={vcsPlugin.checked}
+                    disabled={vcsPlugin.disabled}
+                    onCheckedChange={vcsPlugin.onChange}
+                    aria-label={gt`Enable ${{ label: item.label }} version control plugin`}
+                  />
+                }
+                label={
+                  <>
+                    <T>Enable or disable this version control plugin on the server</T>
+                  </>
+                }
               />
             ) : null}
           </div>
@@ -443,7 +506,7 @@ function EmptySourceControlDiscovery({
           <EmptyDescription>
             {hasError
               ? error
-              : gt`Install Git on the server, add optional hosting integrations or credentials your workspace needs, then rescan.`}
+              : gt`Install a version control CLI (such as Lore or Git) on the server, add optional hosting integrations or credentials your workspace needs, then rescan.`}
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
@@ -453,6 +516,86 @@ function EmptySourceControlDiscovery({
           </Button>
         </EmptyContent>
       </Empty>
+    </SettingsSection>
+  );
+}
+
+function ExternalVcsPluginModulesSection({
+  modules,
+  disabled,
+  onSave,
+}: {
+  readonly modules: ReadonlyArray<string>;
+  readonly disabled: boolean;
+  readonly onSave: (nextModules: ReadonlyArray<string>) => void;
+}) {
+  const gt = useGT();
+  const [draft, setDraft] = useState("");
+  const handleAdd = () => {
+    const next = addVcsPluginModule(modules, draft);
+    if (next === modules) return;
+    onSave(next);
+    setDraft("");
+  };
+
+  return (
+    <SettingsSection title={gt`External VCS plugins`}>
+      <div className="space-y-3 px-3 py-3 sm:px-4">
+        <p className="text-xs leading-normal text-muted-foreground">
+          <T>
+            Load custom version control plugins from local JavaScript/ESM module paths or package
+            specifiers. Modules dropped in{" "}
+            <code className="rounded bg-muted px-1 py-px text-2xs">plugins/vcs/</code> inside the
+            server state directory are also discovered automatically.
+          </T>
+        </p>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <Input
+            size="sm"
+            value={draft}
+            disabled={disabled}
+            placeholder={gt`/path/to/my-vcs-plugin.mjs`}
+            aria-label={gt`External VCS plugin module path`}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                handleAdd();
+              }
+            }}
+          />
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={disabled || draft.trim().length === 0}
+            onClick={handleAdd}
+          >
+            <PlusIcon />
+            <T>Add module</T>
+          </Button>
+        </div>
+        {modules.length > 0 ? (
+          <div className="divide-y divide-border rounded-lg border border-border">
+            {modules.map((entry) => (
+              <div
+                key={entry}
+                className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+              >
+                <code className="min-w-0 flex-1 truncate text-foreground">{entry}</code>
+                <Button
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  disabled={disabled}
+                  aria-label={gt`Remove external VCS plugin ${{ entry }}`}
+                  onClick={() => onSave(removeVcsPluginModule(modules, entry))}
+                >
+                  <Trash2Icon className="size-3.5" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
     </SettingsSection>
   );
 }
@@ -500,13 +643,38 @@ export function SourceControlSettingsPanel() {
       intervalMs: null,
     },
   );
-  const offeredProviders = environment?.serverConfig?.settings.offeredSourceControlProviders;
+  const serverSettings = environment?.serverConfig?.settings;
+  const offeredProviders = serverSettings?.offeredSourceControlProviders;
+  const enabledVcsPlugins = serverSettings?.enabledVcsPlugins;
+  const defaultVcsPlugin = serverSettings?.defaultVcsPlugin ?? null;
+  const vcsPluginModules = serverSettings?.vcsPluginModules ?? [];
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    label: "save source control providers",
+    label: "save source control settings",
   });
   const canUpdateSettings = useAtomValue(
     serverEnvironment.updateSettings.permissionAtom(environmentId),
   );
+  const enabledVcsItems = result.versionControlSystems.filter(
+    (item) => item.implemented && isVcsDiscoveryItemEnabled(item, enabledVcsPlugins),
+  );
+  const effectiveDefaultVcs = resolveEffectiveDefaultVcsPlugin({
+    defaultVcsPlugin,
+    enabledVcsPlugins,
+    discoveredItems: result.versionControlSystems,
+  });
+  const saveVcsPatch = (patch: {
+    readonly enabledVcsPlugins?: Record<string, boolean>;
+    readonly defaultVcsPlugin?: VcsDriverKind | null;
+    readonly vcsPluginModules?: ReadonlyArray<string>;
+  }) => {
+    if (environmentId === null) return;
+    void updateSettings({
+      environmentId,
+      input: { patch },
+    }).then(() => {
+      discovery.refresh();
+    });
+  };
   const hostSettingsPanel = (item: SourceControlProviderDiscoveryItem) => {
     const definition = sourceControlClients.find(item.kind);
     if (!definition?.settings || environmentId === null) return undefined;
@@ -579,7 +747,7 @@ export function SourceControlSettingsPanel() {
       }
       label={
         <>
-          <T>Rescan Git and hosting integrations</T>
+          <T>Rescan version control plugins and hosting integrations</T>
         </>
       }
     />
@@ -592,7 +760,8 @@ export function SourceControlSettingsPanel() {
         <SettingsSection id={searchableSetting("source-control").id} title={gt`Server environment`}>
           <p className="px-4 py-3 text-sm text-muted-foreground">
             <T>
-              Connect an environment to inspect its version control tools and hosting integrations.
+              Connect an environment to inspect its version control plugins and hosting
+              integrations.
             </T>
           </p>
         </SettingsSection>
@@ -623,11 +792,86 @@ export function SourceControlSettingsPanel() {
               }
               headerAction={scanButton}
             >
-              {result.versionControlSystems.map((item) => (
-                <DiscoveryItemRow key={`vcs:${item.kind}`} item={item} />
-              ))}
+              {result.versionControlSystems.map((item) => {
+                const enabled = isVcsDiscoveryItemEnabled(item, enabledVcsPlugins);
+                return (
+                  <DiscoveryItemRow
+                    key={`vcs:${item.kind}`}
+                    item={item}
+                    vcsPlugin={{
+                      checked: enabled,
+                      disabled: !canUpdateSettings,
+                      onChange: (checked) =>
+                        saveVcsPatch({
+                          enabledVcsPlugins: toggleVcsPluginMap(
+                            enabledVcsPlugins,
+                            item.kind,
+                            checked,
+                          ),
+                        }),
+                    }}
+                  />
+                );
+              })}
+              <div className="flex flex-col gap-3 px-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-4">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-sm font-medium text-foreground">
+                    <T>Default version control</T>
+                  </div>
+                  <p className="text-xs leading-normal text-muted-foreground">
+                    <T>
+                      Plugin used when initializing a new repository. Projects can override enabled
+                      plugins in their own settings.
+                    </T>
+                  </p>
+                </div>
+                <Select
+                  value={defaultVcsPlugin ?? "auto"}
+                  disabled={!canUpdateSettings || enabledVcsItems.length === 0}
+                  onValueChange={(value) => {
+                    if (!value) return;
+                    saveVcsPatch({ defaultVcsPlugin: value === "auto" ? null : value });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Default version control plugin`}>
+                    <SelectValue>
+                      {(value: string | null) => {
+                        if (!value || value === "auto") {
+                          const effectiveLabel =
+                            result.versionControlSystems.find(
+                              (item) => item.kind === effectiveDefaultVcs,
+                            )?.label ?? effectiveDefaultVcs;
+                          return effectiveLabel
+                            ? gt`Automatic (${{ label: effectiveLabel }})`
+                            : gt`Automatic (none enabled)`;
+                        }
+                        return (
+                          result.versionControlSystems.find((item) => item.kind === value)?.label ??
+                          value
+                        );
+                      }}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    <SelectItem value="auto">
+                      <T>Automatic</T>
+                    </SelectItem>
+                    {enabledVcsItems.map((item) => (
+                      <SelectItem key={item.kind} value={item.kind}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
             </SettingsSection>
           ) : null}
+
+          <ExternalVcsPluginModulesSection
+            modules={vcsPluginModules}
+            disabled={!canUpdateSettings}
+            onSave={(nextModules) => saveVcsPatch({ vcsPluginModules: nextModules })}
+          />
 
           {result.sourceControlProviders.length > 0 ? (
             <SettingsSection

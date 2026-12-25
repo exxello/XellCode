@@ -1,0 +1,42 @@
+import { defineVcsPluginDefinition } from "@t3tools/vcs-core/shared/definition";
+
+export const gitVcsDefinition = defineVcsPluginDefinition({
+  kind: "git",
+  label: "Git",
+  description:
+    "Optional Git version control plugin for legacy Git repositories, branches, worktrees, checkpoints, and pull request hosting.",
+  defaultEnabled: false,
+  executable: "git",
+  versionArgs: ["--version"],
+  installHint: "Install Git from https://git-scm.com/downloads or with your package manager.",
+  metadataDirNames: [".git"],
+  ignoreFileNames: [".gitignore"],
+  capabilities: {
+    kind: "git",
+    label: "Git",
+    supportsBranches: true,
+    supportsWorktrees: true,
+    supportsBookmarks: false,
+    supportsCommit: true,
+    supportsPush: true,
+    supportsPull: true,
+    supportsDiff: true,
+    supportsCheckpoints: true,
+    supportsRemoteHosting: true,
+    supportsChangeRequests: true,
+    supportsFileLocks: false,
+    supportsAtomicSnapshot: true,
+    supportsPushDefaultRemote: true,
+    supportsSubmodules: true,
+    supportsHooks: true,
+    supportsBundleHandoff: true,
+    ignoreClassifier: "native",
+    terminology: {
+      branch: "Branch",
+      commit: "Commit",
+      pull: "Pull",
+      push: "Push",
+      worktree: "Worktree",
+    },
+  },
+});

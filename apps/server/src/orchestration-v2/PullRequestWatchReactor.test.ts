@@ -518,7 +518,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
                 Effect.gen(function* () {
                   observedLanes.push([
                     yield* VcsProcess.Background,
-                    yield* VcsProcess.BackgroundGitWork,
+                    yield* VcsProcess.BackgroundVcsWork,
                   ]);
                   return {
                     ...watchedPullRequestDetail({
@@ -1036,12 +1036,12 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
             changes: () =>
               Effect.gen(function* () {
                 feedSharedReads = sharingReads;
-                feedLanes = [yield* VcsProcess.Background, yield* VcsProcess.BackgroundGitWork];
+                feedLanes = [yield* VcsProcess.Background, yield* VcsProcess.BackgroundVcsWork];
                 return Stream.fromEffectDrain(
                   Effect.gen(function* () {
                     feedStreamLanes = [
                       yield* VcsProcess.Background,
-                      yield* VcsProcess.BackgroundGitWork,
+                      yield* VcsProcess.BackgroundVcsWork,
                     ];
                     yield* Deferred.succeed(following, undefined);
                   }),

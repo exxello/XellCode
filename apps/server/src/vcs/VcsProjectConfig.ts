@@ -11,9 +11,12 @@ import { fromLenientJson } from "@t3tools/shared/schemaJson";
 
 const ProjectVcsConfig = Schema.Struct({
   vcs: Schema.optional(
-    Schema.Struct({
-      kind: Schema.optional(VcsDriverKind),
-    }),
+    Schema.Union([
+      VcsDriverKind,
+      Schema.Struct({
+        kind: Schema.optional(VcsDriverKind),
+      }),
+    ]),
   ),
   vcsKind: Schema.optional(VcsDriverKind),
 });
@@ -51,7 +54,8 @@ export class VcsProjectConfig extends Context.Service<
 >()("t3/vcs/VcsProjectConfig") {}
 
 function configuredKind(config: ProjectVcsConfigFile): VcsDriverKindType | "auto" {
-  return config.vcs?.kind ?? config.vcsKind ?? "auto";
+  const fromVcs = typeof config.vcs === "string" ? config.vcs : config.vcs?.kind;
+  return fromVcs ?? config.vcsKind ?? "auto";
 }
 
 const logVcsProjectConfigError = (error: VcsProjectConfigError) =>

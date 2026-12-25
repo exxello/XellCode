@@ -1,0 +1,23 @@
+{
+  "name": "@t3tools/vcs-perforce",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./shared/definition": "./src/shared/definition.ts",
+    "./server/plugin": "./src/server/plugin.ts"
+  },
+  "scripts": {
+    "test": "vp test run --config ../../vite.config.ts --dir ."
+  },
+  "dependencies": {
+    "@t3tools/contracts": "workspace:*",
+    "@t3tools/shared": "workspace:*",
+    "@t3tools/vcs-core": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

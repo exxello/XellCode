@@ -26,10 +26,16 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+
 import * as ServerSettings from "../serverSettings.ts";
-import * as TextGeneration from "../textGeneration/TextGeneration.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import {
+  layerGitVcsDriver,
+  layerVcsDriverRegistryFromGitDriver,
+} from "../vcs/testing/gitPluginTestLayer.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
 import * as PullRequestReviewGuideService from "./PullRequestReviewGuideService.ts";
 
@@ -224,6 +230,20 @@ const makeService = (input: {
       ),
       generateReviewGuide: input.generate,
     });
+    const layerSettings = ServerSettings.layerTest({
+      reviewGuidesEnabled: true,
+      enabledVcsPlugins: { git: true },
+      ...(input.worktreesDirectory === undefined
+        ? {}
+        : { worktreesDirectory: input.worktreesDirectory }),
+    });
+    const layerConfig = ServerConfig.layerTest(input.root, {
+      prefix: "t3-review-guide-config-",
+    });
+    const layerVcsRegistry =
+      input.gitDriver === undefined
+        ? VcsDriverRegistry.layer.pipe(Layer.provide(layerSettings), Layer.provide(layerConfig))
+        : layerVcsDriverRegistryFromGitDriver(input.gitDriver);
     const baseLayer = PullRequestReviewGuideService.layer.pipe(
       Layer.provide(
         Layer.effect(
@@ -244,26 +264,16 @@ const makeService = (input: {
       Layer.provide(Layer.succeed(ProjectService.ProjectService, prHarness.projectService)),
       Layer.provide(ProviderRegistry.layerEmpty),
       Layer.provide(Layer.succeed(TextGeneration.TextGeneration, textGeneration)),
-      Layer.provide(
-        ServerSettings.layerTest({
-          reviewGuidesEnabled: true,
-          ...(input.worktreesDirectory === undefined
-            ? {}
-            : { worktreesDirectory: input.worktreesDirectory }),
-        }),
-      ),
-      Layer.provide(ServerConfig.layerTest(input.root, { prefix: "t3-review-guide-config-" })),
+      Layer.provide(layerVcsRegistry),
+      Layer.provide(layerSettings),
+      Layer.provide(layerConfig),
     );
-    const context = yield* Layer.build(
-      input.gitDriver === undefined
-        ? baseLayer
-        : baseLayer.pipe(Layer.provide(Layer.succeed(GitVcsDriver.GitVcsDriver, input.gitDriver))),
-    );
+    const context = yield* Layer.build(baseLayer);
     return Context.get(context, PullRequestReviewGuideService.PullRequestReviewGuideService);
   });
 
 const layerBase = Layer.mergeAll(
-  GitVcsDriver.layer.pipe(
+  layerGitVcsDriver.pipe(
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-review-guide-git-" })),
     Layer.provideMerge(VcsProcess.layer),
   ),

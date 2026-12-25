@@ -6,6 +6,8 @@ import {
 import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpClusterLoadInput,
+  OrchestratorMcpClusterLoadResult,
   OrchestratorMcpEnvironmentLinkInput,
   OrchestratorMcpEnvironmentLinkResult,
   OrchestratorMcpEnvironmentLinksResult,
@@ -402,6 +404,21 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
 
+const ClusterLoadTool = Tool.make("t3_cluster_load", {
+  description:
+    "Inspect live CPU, RAM, active runs, and matching project across this machine and reachable linked peers. Use before spreading tasks or with `delegate_task` `target:{routing:'auto'}`.",
+  parameters: OrchestratorMcpClusterLoadInput,
+  success: OrchestratorMcpClusterLoadResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Inspect cluster machine load")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
+
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
   DelegateTaskTool,
@@ -424,5 +441,6 @@ export const OrchestratorToolkit = Toolkit.make(
   EnvironmentLinksTool,
   EnvironmentLinkTool,
   EnvironmentUnlinkTool,
+  ClusterLoadTool,
   ThreadHandoffTool,
 );

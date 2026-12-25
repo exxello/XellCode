@@ -42,6 +42,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Ref from "effect/Ref";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schedule from "effect/Schedule";
@@ -68,15 +69,12 @@ import { forkParked } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
-import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
-import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
-import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
+import { isNonRepositoryGitStderr, makeVcsManagerAdapter } from "./git/vcsManagerAdapter.ts";
+import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import {
-  isLinkedWorktree,
-  removeLinkedWorktree,
   removeWorktreeRebuildableFolders,
-  WORKTREE_REMOVE_TIMEOUT_MS,
-} from "./vcs/worktreeRemoval.ts";
+  runRemovalWorker,
+} from "./workspace/worktreeRemovalWorker.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -378,7 +376,8 @@ const make = Effect.gen(function* () {
   const ids = yield* IdAllocator.IdAllocatorV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const sql = yield* SqlClient.SqlClient;
-  const git = yield* GitVcsDriver.GitVcsDriver;
+  const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
+  const git = makeVcsManagerAdapter(vcsRegistry);
   const gitManager = yield* GitManager.GitManager;
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const reconcileBranch = yield* WorktreeBranchSync.makeReconcile;
@@ -387,8 +386,24 @@ const make = Effect.gen(function* () {
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const taskFolders = yield* TaskFolders.TaskFolders;
   const orphanSizes = new Map<string, number | null>();
+
+  const WORKTREE_REMOVE_TIMEOUT_MS = 5 * 60_000;
+  const loadGitWorktreeRemoval = yield* Effect.cached(
+    Effect.promise(() => import("@t3tools/vcs-git/server/worktreeRemoval")),
+  );
+  const loadGitCheckpointCaptureIndex = yield* Effect.cached(
+    Effect.promise(() => import("@t3tools/vcs-git/server/checkpointCaptureIndex")),
+  );
+  const isLinkedWorktree = Effect.fn("StorageCleanup.isLinkedWorktree")(function* (
+    worktreePath: string,
+  ) {
+    if (!(yield* vcsRegistry.isEnabled("git", worktreePath))) return false;
+    const mod = yield* loadGitWorktreeRemoval;
+    return yield* mod.isLinkedWorktree(worktreePath);
+  });
 
   const platform = yield* HostProcess.Platform;
   const isWindows = platform === "win32";
@@ -463,7 +478,11 @@ const make = Effect.gen(function* () {
         Array.from(nestedCheckouts, (checkout) => pathKey(path.join(root, checkout))),
       );
       const moduleStores: string[] = [];
-      if (inspectRepositories === true && (yield* fs.exists(path.join(root, ".gitmodules")))) {
+      if (
+        inspectRepositories === true &&
+        (yield* vcsRegistry.isEnabled("git", root)) &&
+        (yield* fs.exists(path.join(root, ".gitmodules")))
+      ) {
         const submodules = yield* git.execute({
           operation: "StorageCleanup.nestedRepositories",
           cwd: root,
@@ -485,7 +504,7 @@ const make = Effect.gen(function* () {
           moduleStores.push(pathKey(path.resolve(submodule, ".git", "modules")));
         }
       }
-      // Git status omits ignored repositories, and worktree remove deletes them.
+      // VCS status omits ignored repositories, and worktree remove deletes them.
       // Registered submodules have their own recursive safety checks.
       const isNestedRepository = (target: string, names: ReadonlyArray<string>) => {
         const key = pathKey(target);
@@ -497,6 +516,7 @@ const make = Effect.gen(function* () {
         const markers = new Set(names.map((name) => name.toLowerCase()));
         return (
           markers.has(".git") ||
+          markers.has(".lore") ||
           (markers.has("head") && markers.has("objects") && markers.has("refs"))
         );
       };
@@ -794,14 +814,17 @@ const make = Effect.gen(function* () {
         const modified = Option.getOrNull((yield* fs.stat(worktreePath)).mtime);
         if (modified !== null && modified.getTime() > now - ORPHAN_WORKTREE_GRACE_MS) return;
         const gitPath = path.join(worktreePath, ".git");
-        const linked = (yield* fs.exists(gitPath)) && (yield* isLinkedWorktree(worktreePath));
+        const lorePath = path.join(worktreePath, ".lore");
+        const linked =
+          ((yield* fs.exists(gitPath)) && (yield* isLinkedWorktree(worktreePath))) ||
+          (yield* fs.exists(lorePath));
         reported.set(key, {
           path: worktreePath,
           reason: linked
             ? "No thread uses this worktree"
             : scratch
               ? "No thread uses this folder"
-              : "No thread uses this folder, and it isn't a git worktree",
+              : "No thread uses this folder, and it isn't a managed worktree",
         });
       },
       Effect.orElseSucceed(() => undefined),
@@ -835,8 +858,15 @@ const make = Effect.gen(function* () {
             if (yield* isLinkedWorktree(projectDirectory)) steps.push({ target: projectDirectory });
             return;
           }
+          if (yield* fs.exists(path.join(projectDirectory, ".lore"))) {
+            steps.push({ target: projectDirectory });
+            return;
+          }
           for (const folder of yield* directories(projectDirectory, root)) {
-            if (yield* fs.exists(path.join(folder, ".git"))) {
+            if (
+              (yield* fs.exists(path.join(folder, ".git"))) ||
+              (yield* fs.exists(path.join(folder, ".lore")))
+            ) {
               steps.push({ target: folder });
               continue;
             }
@@ -851,6 +881,7 @@ const make = Effect.gen(function* () {
     if (plainFolders.length > 0) {
       const gitRoots = new Map<string, string>();
       for (const { realPath } of resolvedProjects) {
+        if (!(yield* vcsRegistry.isEnabled("git", realPath))) continue;
         const gitRoot = yield* gitRepositoryRoot(realPath);
         if (gitRoot === null) continue;
         const key = pathKey(gitRoot);
@@ -2468,6 +2499,66 @@ const make = Effect.gen(function* () {
         const checkoutKey = `${thread.projectId}\0${thread.branch}\0${worktreeKey}`;
         const dirtyReason = dirtyWorktrees.get(checkoutKey);
         if (dirtyReason !== undefined) return keep(dirtyReason);
+        const detectedVcs = yield* vcsRegistry
+          .detect({ cwd: worktreePath })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (detectedVcs !== null && detectedVcs.kind !== "git") {
+          const realPath = yield* fs.realPath(worktreePath);
+          const realParent = yield* fs.realPath(path.dirname(worktreePath));
+          if (realPath !== path.join(realParent, path.basename(worktreePath)))
+            return keep("worktree is a symbolic link");
+          if (!roots.some((root) => inside(root, realPath)))
+            return keep("outside the managed worktree folder");
+          const removeWorktreeFn = detectedVcs.driver.removeWorktree;
+          if (!detectedVcs.driver.capabilities.supportsWorktrees || !removeWorktreeFn)
+            return keep("not a managed worktree");
+          if (
+            yield* containsProjectRoot(
+              worktreePaths,
+              [project, ...snapshot.projects],
+              projectRealPaths,
+            )
+          )
+            return keep("contains a project checkout");
+          if (!eligible) return keep(notDueReason);
+          const vcsStatus = yield* detectedVcs.driver.status({ cwd: worktreePath });
+          if (vcsStatus.hasWorkingTreeChanges) {
+            dirtyWorktrees.set(checkoutKey, "has uncommitted changes");
+            if (deleted && settings.worktreeOnDelete) kept.push(worktreePath);
+            return keep("has uncommitted changes");
+          }
+          if (vcsStatus.aheadCount > 0) return keep("has unpushed changes");
+          const blocked = yield* blockedSinceCheck(false);
+          if (blocked !== null) return keep(blocked);
+          const inspection = yield* measureWorktree(worktreePath, true);
+          if (inspection.reason !== null) return keep(inspection.reason);
+          return yield* withWorkspaceLease(
+            worktreePath,
+            Effect.gen(function* () {
+              const blockedWhileMeasuring = yield* blockedSinceCheck(true);
+              if (blockedWhileMeasuring !== null) return keep(blockedWhileMeasuring);
+              const finalStatus = yield* detectedVcs.driver.status({ cwd: worktreePath });
+              if (finalStatus.hasWorkingTreeChanges) return keep("has uncommitted changes");
+              if (finalStatus.aheadCount > 0) return keep("has unpushed changes");
+              if (yield* settingsChangedSinceCheck) return keep("settings changed since check");
+              yield* removeWorktreeFn({
+                cwd: project.workspaceRoot,
+                path: worktreePath,
+              });
+              entries.push({
+                ...entry,
+                outcome: "removed",
+                reason: sentence(removalReason),
+                bytes: inspection.bytes,
+              });
+              yield* gitManager.invalidateStatus(project.workspaceRoot);
+              yield* Effect.logInfo("storage cleanup removed VCS worktree", {
+                threadId: thread.id,
+                vcsKind: detectedVcs.kind,
+              });
+            }),
+          );
+        }
         const pathReason = yield* worktreePathReason(worktreePath);
         if (pathReason !== null) return keep(pathReason);
         if (
@@ -2773,16 +2864,25 @@ const make = Effect.gen(function* () {
             }
             const repository = yield* worktreeRepository(worktreePath);
             const adminDir = yield* worktreeAdminDir(worktreePath);
-            yield* removeLinkedWorktree({
-              operation: "StorageCleanup.cleanupGit",
-              cwd: repository,
-              worktreePath,
-              // Git requires force for submodules; recursive checks above cannot make removal atomic.
-              force: submodules.force,
-              allowUntracked: settings.worktreeKeepWhen === "tracked-changes",
-              execute: git.execute,
-              run: cleanupGit,
-            }).pipe(Effect.tapError(() => noteLeftover(adminDir, entry)));
+            const gitWorktreeRemoval = yield* loadGitWorktreeRemoval;
+            yield* gitWorktreeRemoval
+              .removeLinkedWorktree({
+                operation: "StorageCleanup.cleanupGit",
+                cwd: repository,
+                worktreePath,
+                // Git requires force for submodules; recursive checks above cannot make removal atomic.
+                force: submodules.force,
+                allowUntracked: settings.worktreeKeepWhen === "tracked-changes",
+                execute: git.execute,
+                run: cleanupGit,
+                runRemovalWorker: (args, stdin) =>
+                  runRemovalWorker(args, stdin).pipe(
+                    Effect.provideService(Path.Path, path),
+                    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                    Effect.catch((error) => Effect.succeed(error.message)),
+                  ),
+              })
+              .pipe(Effect.tapError(() => noteLeftover(adminDir, entry)));
             entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
             yield* gitManager.invalidateStatus(project.workspaceRoot);
             // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.
@@ -3054,6 +3154,7 @@ const make = Effect.gen(function* () {
     >();
     for (const [cwd, prefixes] of targets) {
       yield* Effect.gen(function* () {
+        if (!(yield* vcsRegistry.isEnabled("git", cwd))) return;
         if (!(yield* fs.exists(cwd))) return;
         const result = yield* git.execute({
           operation: "StorageCleanup.checkpointRepository",
@@ -3115,7 +3216,8 @@ const make = Effect.gen(function* () {
         for (const prefix of prefixes) {
           if (!current.has(ownerByPrefix.get(prefix)!.threadId)) prefixes.delete(prefix);
         }
-        yield* CheckpointCaptureIndex.removeForScopes(fs, path, commonDir, prefixes);
+        const checkpointCaptureIndex = yield* loadGitCheckpointCaptureIndex;
+        yield* checkpointCaptureIndex.removeForScopes(fs, path, commonDir, prefixes);
         const refs = result.stdout.split("\n").filter((ref) => {
           const ordinalStart = ref.lastIndexOf("/") + 1;
           return (

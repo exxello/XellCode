@@ -20,9 +20,51 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
-import { gitVersionAtLeast } from "../vcs/GitVcsDriverCore.ts";
-import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+
+const gitVersionAtLeast = (versionOutput: string, minorMin: number): boolean => {
+  const match = /^git version (\d+)\.(\d+)/.exec(versionOutput);
+  if (match === null) return false;
+  const major = Number(match[1]);
+  return major > 2 || (major === 2 && Number(match[2]) >= minorMin);
+};
+
+const GIT_REPO_ENV_VARS = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+]);
+
+function unsetInheritedRepositoryEnv(
+  inherited: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): NodeJS.ProcessEnv {
+  const isWin = platform === "win32";
+  const result: NodeJS.ProcessEnv = {};
+  for (const name in inherited) {
+    if (GIT_REPO_ENV_VARS.has(isWin ? name.toUpperCase() : name)) {
+      result[name] = undefined;
+    }
+  }
+  return result;
+}
+
+function explicitBareRepositoryEnv(
+  inherited: NodeJS.ProcessEnv,
+  _platform: NodeJS.Platform,
+): NodeJS.ProcessEnv {
+  const rawCount = inherited.GIT_CONFIG_COUNT;
+  const count = rawCount && /^\d+$/.test(rawCount) ? Number.parseInt(rawCount, 10) : 0;
+  return {
+    GIT_CONFIG_COUNT: String(count + 1),
+    [`GIT_CONFIG_KEY_${count}`]: "safe.bareRepository",
+    [`GIT_CONFIG_VALUE_${count}`]: "explicit",
+  };
+}
 
 const DEFAULT_REPOSITORY_IDENTITY_CACHE_CAPACITY = 512;
 // Minute-by-minute sweeps need cached hits; clone, publish and PR discovery force refresh.
@@ -573,8 +615,67 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
     { capacity: cacheCapacity, timeToLive },
   );
 
+  const vcsRegistryOpt = yield* Effect.serviceOption(VcsDriverRegistry.VcsDriverRegistry);
+
+  const resolveFromNonGitPlugin = Effect.fnUntraced(function* (cwd: string) {
+    if (Option.isNone(vcsRegistryOpt)) return { handled: false as const };
+    const handle = yield* vcsRegistryOpt.value
+      .detect({ cwd })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (handle && handle.kind !== "git") {
+      if (handle.driver.resolveRepositoryIdentity) {
+        const direct = yield* handle.driver
+          .resolveRepositoryIdentity(cwd)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (direct !== null) {
+          const identity: RepositoryIdentity = {
+            canonicalKey: direct.canonicalKey,
+            locator: {
+              source: "git-remote",
+              remoteName: direct.remoteName,
+              remoteUrl: direct.remoteUrl,
+            },
+            rootPath: direct.rootPath,
+            ...(direct.displayName ? { displayName: direct.displayName } : {}),
+            ...(direct.owner ? { owner: direct.owner } : {}),
+            ...(direct.name ? { name: direct.name } : {}),
+          };
+          const refined = yield* refine(identity).pipe(Effect.orElseSucceed(() => identity));
+          return { handled: true as const, identity: refined };
+        }
+      }
+      const listed = yield* handle.driver
+        .listRemotes(cwd)
+        .pipe(Effect.orElseSucceed(() => ({ remotes: [] })));
+      const primary = listed.remotes.find((r) => r.isPrimary) ?? listed.remotes[0];
+      if (!primary || isLocalRemoteUrl(primary.url)) {
+        return { handled: true as const, identity: null as RepositoryIdentity | null };
+      }
+      const remoteUrl = withoutRemoteUrlCredentials(primary.url);
+      const identity = buildRepositoryIdentity({
+        remoteName: primary.name,
+        remoteUrl,
+        keyUrl: remoteUrl,
+        originUrl: listed.remotes.find((r) => r.name === "origin")?.url,
+        originKeyUrl: listed.remotes.find((r) => r.name === "origin")?.url,
+        rootPath: handle.repository.rootPath,
+      });
+      const refined = yield* refine(identity).pipe(Effect.orElseSucceed(() => identity));
+      return { handled: true as const, identity: refined };
+    }
+    const gitEnabled = yield* vcsRegistryOpt.value
+      .isEnabled("git", cwd)
+      .pipe(Effect.orElseSucceed(() => false));
+    if (!gitEnabled) {
+      return { handled: true as const, identity: null as RepositoryIdentity | null };
+    }
+    return { handled: false as const };
+  });
+
   const resolve: RepositoryIdentityResolver["Service"]["resolve"] = Effect.fnUntraced(
     function* (cwd, options) {
+      const pluginResult = yield* resolveFromNonGitPlugin(cwd);
+      if (pluginResult.handled) return pluginResult.identity;
       if (options?.refresh) yield* Cache.invalidate(repositoryRootCache, cwd);
       const cacheKey = yield* Cache.get(repositoryRootCache, cwd);
       if (cacheKey === null) return null;

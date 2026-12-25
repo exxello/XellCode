@@ -30,7 +30,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { layerVcsDriverRegistryWithGit } from "../vcs/testing/gitPluginTestLayer.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -58,7 +59,8 @@ const layer = (() => {
     EventStore.layer,
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer)),
   ).pipe(Layer.provide(database));
-  const git = GitVcsDriver.layer.pipe(
+  const vcs = layerVcsDriverRegistryWithGit().pipe(
+    Layer.provide(VcsProcess.layer),
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "ingest-plan-" })),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
@@ -71,7 +73,7 @@ const layer = (() => {
         IdAllocator.layer,
         ThreadCommandExecutor.layer,
         ProviderInstanceRegistry.layerEmpty,
-      ).pipe(Layer.provideMerge(git)),
+      ).pipe(Layer.provideMerge(vcs)),
     ),
   );
 })();

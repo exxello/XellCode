@@ -12,8 +12,10 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Tracer from "effect/Tracer";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
 import * as ServerConfig from "../src/config.ts";
-import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
+import { layerGitVcsDriver } from "../src/vcs/testing/gitPluginTestLayer.ts";
+import * as VcsProcess from "../src/vcs/VcsProcess.ts";
 
 describe("Spec: Provider Event Ingestion", () => {
   const story = Story.make({ name: "provider-event-ingestor" });
@@ -199,7 +201,8 @@ describe("Spec: Provider Event Ingestion", () => {
 
 const codex = ProviderInstanceId.make("codex");
 
-const layerGit = GitVcsDriver.layer.pipe(
+const layerGit = layerGitVcsDriver.pipe(
+  Layer.provide(VcsProcess.layer),
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "ingestor-story-git-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );

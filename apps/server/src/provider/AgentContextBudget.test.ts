@@ -90,7 +90,6 @@ import * as SourceControlRepositoryService from "../sourceControl/SourceControlR
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as VcsProjectConfig from "../vcs/VcsProjectConfig.ts";
@@ -230,7 +229,6 @@ const layerIdentityAndStores = Layer.mergeAll(
 
 const layerVcs = Layer.mergeAll(
   ServerBrowser.layer,
-  GitVcsDriver.layer,
   VcsDriverRegistry.layer,
   Layer.effect(DeviceService.DeviceService, DeviceService.makeWithHosts(new Map())),
   Layer.effect(

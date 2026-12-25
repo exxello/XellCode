@@ -81,7 +81,7 @@ const redactAll = (text: string, patterns: ReadonlyArray<RegExp>) => {
  * the result at `maxChars` characters. `cut` says whether any text was dropped
  * to fit, by the scan window or the cap.
  */
-export function scrubFeedbackText(
+function scrubFeedbackText(
   text: string,
   sensitive: ReadonlyArray<string>,
   maxChars = FEEDBACK_TEXT_MAX_CHARS,
@@ -172,7 +172,7 @@ const APP_FILE =
   /(?:^|\/)((?:apps|packages)\/[a-z0-9-]{1,40}\/src\/[A-Za-z0-9_./-]{1,160}|(?:dist|assets)\/[A-Za-z0-9._-]{1,120})$/u;
 
 /**
- * The T3 Code frames of an error's stack as `file:line`, never its message. A message can hold
+ * The XellCode frames of an error's stack as `file:line`, never its message. A message can hold
  * lines shaped like frames, such as a stack a tool printed, so it is cut out by its own text
  * first. Only the frame lines at the end of what is left are read.
  */

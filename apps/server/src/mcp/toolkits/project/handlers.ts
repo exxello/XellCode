@@ -37,7 +37,8 @@ import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
-import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import { makeVcsManagerAdapter } from "../../../git/vcsManagerAdapter.ts";
+import * as VcsDriverRegistry from "../../../vcs/VcsDriverRegistry.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
@@ -124,20 +125,24 @@ const projectWorktreePath = Effect.fn("mcp.assertProjectWorktree")(function* (
   workspaceRoot: string,
   worktreePath: string,
 ) {
-  const git = yield* GitVcsDriver.GitVcsDriver;
+  const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const fileSystem = yield* FileSystem.FileSystem;
   const real = (path: string) => fileSystem.realPath(path).pipe(Effect.orElseSucceed(() => null));
-  const registered = yield* git
-    .listWorktreePaths(workspaceRoot)
-    .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+  const registered = yield* vcsRegistry.detect({ cwd: workspaceRoot }).pipe(
+    Effect.flatMap((handle) =>
+      handle?.driver.listWorktreePaths
+        ? handle.driver.listWorktreePaths(workspaceRoot)
+        : Effect.succeed([] as string[]),
+    ),
+    Effect.orElseSucceed((): ReadonlyArray<string> => []),
+  );
   const requested = yield* real(worktreePath);
   for (const candidate of registered) {
     if (requested !== null && (yield* real(candidate)) === requested) return candidate;
   }
   return yield* new OrchestratorMcpFailure({
     code: "invalid_request",
-    message:
-      "worktreePath must be one of the project's git worktrees. t3_worktree_list shows them.",
+    message: "worktreePath must be one of the project's worktrees. t3_worktree_list shows them.",
   });
 });
 
@@ -156,52 +161,65 @@ const projectFileThreadEnvMode = Effect.fn("mcp.projectFileThreadEnvMode")(funct
   ).value;
 });
 
-// Anchored to the fatal line: other diagnostics, such as a dubious-ownership refusal, quote the path.
-const NON_REPOSITORY_FATAL =
-  /^fatal: (?:not a git repository|gitfile does not point to a valid repository)/im;
-
 /** Branches from the checkout's current branch, as the composer does; a checkout with no commit or a detached HEAD stays shared. */
 const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(function* (
   workspaceRoot: string,
 ): Effect.fn.Return<
   OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined,
   OrchestratorMcpFailure,
-  GitVcsDriver.GitVcsDriver
+  VcsDriverRegistry.VcsDriverRegistry
 > {
-  const git = yield* GitVcsDriver.GitVcsDriver;
+  const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const unreadable = new OrchestratorMcpFailure({
     code: "orchestration_error",
     message:
       "Could not read the project's current branch for the new worktree. No thread was created. Retry, or pass workspaceStrategy.",
   });
-  const commit = yield* git
-    .execute({
-      operation: "mcp.defaultWorktreeStrategy",
-      cwd: workspaceRoot,
-      // Not peeled: a branch whose tip object is missing still resolves, so only an unborn HEAD exits 1.
-      args: ["rev-parse", "--verify", "--quiet", "HEAD"],
-      allowNonZeroExit: true,
-      timeoutMs: 5_000,
-    })
+  const handle = yield* vcsRegistry
+    .detect({ cwd: workspaceRoot })
     .pipe(Effect.orElseSucceed(() => null));
-  // Only Git saying "no commit yet" (exit 1) or "not a repository" keeps the launch shared.
-  if (commit?.exitCode === 1 || (commit !== null && NON_REPOSITORY_FATAL.test(commit.stderr)))
-    return undefined;
-  if (commit?.exitCode !== 0) return yield* unreadable;
-  // symbolic-ref skips the index, so a held index lock cannot drop the launch into the shared checkout.
-  const head = yield* git
-    .execute({
-      operation: "mcp.defaultWorktreeStrategy",
-      cwd: workspaceRoot,
-      args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
-      allowNonZeroExit: true,
-      timeoutMs: 5_000,
-    })
-    .pipe(Effect.orElseSucceed(() => null));
-  if (head?.exitCode === 1) return undefined;
-  const branch = head?.exitCode === 0 ? head.stdout.trim() : "";
-  if (branch.length === 0) return yield* unreadable;
-  return { type: "worktree" as const, baseRef: branch };
+  if (handle) {
+    if (!handle.driver.capabilities.supportsWorktrees) {
+      return undefined;
+    }
+    if (handle.driver.resolveDefaultWorktreeBaseRef) {
+      const baseRef = yield* handle.driver
+        .resolveDefaultWorktreeBaseRef(workspaceRoot)
+        .pipe(Effect.mapError(() => unreadable));
+      return baseRef ? { type: "worktree" as const, baseRef } : undefined;
+    }
+    if (handle.driver.hasCommit) {
+      const hasHeadCommit = yield* handle.driver
+        .hasCommit({ cwd: workspaceRoot, refName: "HEAD" })
+        .pipe(Effect.orElseSucceed(() => false));
+      if (!hasHeadCommit) {
+        return undefined;
+      }
+    }
+    const branch = yield* handle.driver
+      .readCurrentBranch(workspaceRoot)
+      .pipe(Effect.mapError(() => unreadable));
+    if (branch === null || branch.length === 0) return undefined;
+    return { type: "worktree" as const, baseRef: branch };
+  }
+
+  // If detection returned null because a repository refused its worktree probe (e.g. broken config),
+  // let enabled worktree-capable plugins distinguish "not a repository" from an unreadable one.
+  const plugins = yield* vcsRegistry.listPlugins(workspaceRoot);
+  for (const plugin of plugins) {
+    if (!plugin.enabled || !plugin.definition.capabilities.supportsWorktrees) continue;
+    const driver = yield* vcsRegistry
+      .get(plugin.kind, { cwd: workspaceRoot })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (!driver?.resolveDefaultWorktreeBaseRef) continue;
+    const baseRef = yield* driver
+      .resolveDefaultWorktreeBaseRef(workspaceRoot)
+      .pipe(Effect.mapError(() => unreadable));
+    if (baseRef) {
+      return { type: "worktree" as const, baseRef };
+    }
+  }
+  return undefined;
 });
 
 const access = Effect.gen(function* () {
@@ -485,7 +503,7 @@ const launchesThread = McpToolAccess.startsThreads(
             baseRef: GitRefName.make("HEAD"),
           };
         } else if (project !== undefined) {
-          const git = yield* GitVcsDriver.GitVcsDriver;
+          const git = makeVcsManagerAdapter(yield* VcsDriverRegistry.VcsDriverRegistry);
           const remoteDefault = yield* git.resolvePrimaryRemoteName(project.workspaceRoot).pipe(
             Effect.flatMap((remoteName) =>
               git
@@ -842,6 +860,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: "Subagent branches require a Git bundle.",
           });
+        if (input.bundle !== undefined && input.vcsHandoff !== undefined)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Pass either bundle or vcsHandoff, not both.",
+          });
         if (input.worktreePath !== undefined && input.bundle !== undefined)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -878,10 +901,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         });
         const imports = yield* ThreadImportService.ThreadImportService;
         const bundle = input.bundle;
+        const vcsHandoff = input.vcsHandoff;
         const workspace =
-          bundle === undefined
-            ? scratch
-            : () =>
+          bundle !== undefined
+            ? () =>
                 handoffs.applyBundle({
                   projectId,
                   repoRoot: project.workspaceRoot,
@@ -890,7 +913,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   bundle,
                   subagentBranches: input.subagentBranches,
                   uploadOwner,
-                });
+                })
+            : vcsHandoff !== undefined
+              ? () =>
+                  handoffs.applyVcsHandoff({
+                    repoRoot: cwd,
+                    vcsHandoff,
+                  })
+              : scratch;
         // A moved thread keeps its group only where Thread groups is on.
         const { group, ...moved } = input;
         return yield* imports

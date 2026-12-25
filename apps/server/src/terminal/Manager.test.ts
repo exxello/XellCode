@@ -58,12 +58,16 @@ import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+
 import * as TerminalManager from "./Manager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import {
+  layerGitVcsDriver,
+  layerVcsDriverRegistryWithGit,
+} from "../vcs/testing/gitPluginTestLayer.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import * as VcsProjectConfig from "../vcs/VcsProjectConfig.ts";
 import * as LayoutCommandApprovals from "../workspace/LayoutCommandApprovals.ts";
 import {
   layerThreadWorktreeRestore,
@@ -574,8 +578,8 @@ it.layer(
           ),
         ).pipe(
           Layer.provide(GitWorkflowService.layerGitOnly),
-          Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer))),
-          Layer.provideMerge(GitVcsDriver.layer),
+          Layer.provideMerge(VcsDriverRegistry.layer),
+          Layer.provideMerge(layerGitVcsDriver),
           Layer.provideMerge(VcsProcess.layer),
         );
         const layerRestore = layerThreadWorktreeRestore.pipe(
@@ -596,7 +600,7 @@ it.layer(
           ),
           Layer.provideMerge(ProjectStore.layer),
           Layer.provideMerge(layerGitOnly),
-          Layer.provideMerge(ServerSettings.layerTest()),
+          Layer.provideMerge(ServerSettings.layerTest({ enabledVcsPlugins: { git: true } })),
           Layer.provideMerge(ServerConfig.layerTest(baseDir, baseDir)),
           Layer.provideMerge(SqlitePersistence.layerMemory),
         );
@@ -1582,8 +1586,8 @@ it.layer(
               }),
             ),
             layerProjectServices.pipe(
-              Layer.provide(GitVcsDriver.layer.pipe(Layer.provide(VcsProcess.layer))),
-              Layer.provide(ServerSettings.layerTest()),
+              Layer.provide(layerVcsDriverRegistryWithGit().pipe(Layer.provide(VcsProcess.layer))),
+              Layer.provide(ServerSettings.layerTest({ enabledVcsPlugins: { git: true } })),
               Layer.provide(ServerConfig.layerTest(baseDir, baseDir)),
             ),
             ServerSettings.layerTest(),

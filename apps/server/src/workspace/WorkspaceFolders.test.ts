@@ -16,10 +16,16 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import {
+  layerGitVcsDriver,
+  layerVcsDriverRegistryWithGit,
+} from "../vcs/testing/gitPluginTestLayer.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import * as WorkspaceFolders from "./WorkspaceFolders.ts";
 
@@ -66,12 +72,11 @@ const layerFor = (project?: {
   return WorkspaceFolders.layer.pipe(
     Layer.provide(projectStore),
     Layer.provideMerge(TaskFolderStore.layer.pipe(Layer.provide(sqlite))),
-    Layer.provideMerge(
-      GitVcsDriver.layer.pipe(
-        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-workspace-folders-" })),
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
-    ),
+    Layer.provide(layerVcsDriverRegistryWithGit()),
+    Layer.provideMerge(layerGitVcsDriver),
+    Layer.provide(VcsProcess.layer),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-workspace-folders-" })),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 };
 

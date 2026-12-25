@@ -31,14 +31,18 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { applyGitStatusStreamEvent } from "@t3tools/shared/git";
 
-import * as VcsAutomaticFetchInterval from "./VcsAutomaticFetchInterval.ts";
+import * as VcsHost from "@t3tools/vcs-core/server/VcsHost";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+import { wrapGitVcsDriverCore } from "@t3tools/vcs-git/server/plugin";
+
 import * as VcsStatusBroadcaster from "./VcsStatusBroadcaster.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitManager from "../git/GitManager.ts";
-import * as GitVcsDriver from "./GitVcsDriver.ts";
+import * as ServerVcsHost from "./ServerVcsHost.ts";
 import * as VcsDriverRegistry from "./VcsDriverRegistry.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+import { makeVcsDriverRegistryFromGitDriver } from "./testing/gitPluginTestLayer.ts";
 import * as ServerConfig from "../config.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
@@ -190,7 +194,7 @@ function layerTestFor(state: {
     Layer.provide(layerBackgroundPolicy(() => state.backgroundWorkEnabled !== false)),
     Layer.provide(
       Layer.succeed(
-        VcsAutomaticFetchInterval.VcsAutomaticFetchInterval,
+        VcsHost.VcsAutomaticFetchInterval,
         state.automaticFetchInterval ?? Effect.succeed(Duration.seconds(30)),
       ),
     ),
@@ -880,8 +884,9 @@ describe("VcsStatusBroadcaster", () => {
 
   it.effect("waits for an automatic pull before pulling manually in the same checkout", () => {
     const driverLayer = GitVcsDriver.layer.pipe(
-      Layer.provide(VcsProcess.layer),
-      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-overlapping-pull-" })),
+      Layer.provideMerge(ServerVcsHost.layer),
+      Layer.provideMerge(VcsProcess.layer),
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-overlapping-pull-" })),
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
 
@@ -917,7 +922,7 @@ describe("VcsStatusBroadcaster", () => {
       const releaseAuto = yield* Deferred.make<void>();
       const indexLock = path.join(cwd, ".git", "index.lock");
       let manualEntered = false;
-      const driverLayerGated = Layer.succeed(GitVcsDriver.GitVcsDriver, {
+      const gatedCore: GitVcsDriver.GitVcsDriver["Service"] = {
         ...driver,
         pullCurrentBranch: (pullCwd) =>
           Effect.gen(function* () {
@@ -935,8 +940,9 @@ describe("VcsStatusBroadcaster", () => {
             if (pullCwd === nested) manualEntered = true;
             return yield* driver.pullCurrentBranch(pullCwd);
           }),
-      });
-      const vcsDriver = yield* GitVcsDriver.makeVcsDriver.pipe(Effect.provide(VcsProcess.layer));
+      };
+      const baseShape = yield* GitVcsDriver.makeVcsDriverShape();
+      const vcsDriver = wrapGitVcsDriverCore(gatedCore, baseShape);
       const repositories = new Map(
         yield* Effect.forEach([cwd, nested, sibling], (path) =>
           vcsDriver
@@ -950,12 +956,13 @@ describe("VcsStatusBroadcaster", () => {
           repository: repositories.get(cwd)!,
           driver: vcsDriver,
         });
+      const baseRegistry = makeVcsDriverRegistryFromGitDriver(gatedCore, baseShape);
       const layerWorkflow = GitWorkflowService.layer.pipe(
-        Layer.provide(driverLayerGated),
         Layer.provide(
           Layer.succeed(
             VcsDriverRegistry.VcsDriverRegistry,
             VcsDriverRegistry.VcsDriverRegistry.of({
+              ...baseRegistry,
               get: () => Effect.succeed(vcsDriver),
               resolve,
               detect: resolve,

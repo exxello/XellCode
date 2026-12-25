@@ -50,6 +50,7 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../../serverActivation.ts";
+import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
@@ -185,9 +186,9 @@ const fromRemote = (cause: OrchestratorMcpFailure) =>
   new ThreadHandoffError({
     reason: "failed",
     message: refusesArgument(cause, "scratch")
-      ? "Update T3 Code on the other machine before moving a No project thread."
+      ? "Update XellCode on the other machine before moving a No project thread."
       : refusesArgument(cause, "subagentBranches")
-        ? "Update T3 Code on the other machine before moving a thread with subagent branches."
+        ? "Update XellCode on the other machine before moving a thread with subagent branches."
         : cause.message,
     cause,
   });
@@ -236,6 +237,7 @@ const make = Effect.gen(function* () {
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const git = yield* HandoffGit.HandoffGit;
+  const vcsRegistryOpt = yield* Effect.serviceOption(VcsDriverRegistry.VcsDriverRegistry);
   const taskFolders = yield* TaskFolders.TaskFolders;
   const httpClient = yield* HttpClient.HttpClient;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -405,7 +407,18 @@ const make = Effect.gen(function* () {
     } as const;
   });
 
-  /** A scratch folder that has become a Git checkout still moves with its history. */
+  const canPackVcsPlugin = (cwd: string) =>
+    Option.isNone(vcsRegistryOpt)
+      ? Effect.succeed(false)
+      : vcsRegistryOpt.value.detect({ cwd }).pipe(
+          Effect.map(
+            (handle) =>
+              handle !== null && handle.kind !== "git" && handle.driver.handoff !== undefined,
+          ),
+          Effect.orElseSucceed(() => false),
+        );
+
+  /** A scratch folder that has become a Git or handoff-capable VCS checkout still moves with its history. */
   const remoteProject = Effect.fn("ThreadHandoff.remoteProject")(function* (
     scope: McpInvocationContext.McpThreadInvocationScope,
     environmentId: EnvironmentId,
@@ -415,7 +428,8 @@ const make = Effect.gen(function* () {
     if (
       thread.worktreePath !== null &&
       (yield* managedFolders.isScratchProject(thread.projectId)) &&
-      !(yield* git.canPack(thread.worktreePath))
+      !(yield* git.canPack(thread.worktreePath)) &&
+      !(yield* canPackVcsPlugin(thread.worktreePath))
     )
       return undefined;
     if (requested !== undefined) return requested;
@@ -794,8 +808,47 @@ const make = Effect.gen(function* () {
           message: "The checkout for this move is unavailable.",
         });
       }
+      let vcsHandoff: OrchestratorMcpThreadImportInput["vcsHandoff"] = undefined;
+      let handledByVcsPlugin = false;
+      if (
+        projectId !== undefined &&
+        cwd !== undefined &&
+        !saved &&
+        !recovery.upload &&
+        Option.isSome(vcsRegistryOpt)
+      ) {
+        const vcsHandle = yield* vcsRegistryOpt.value
+          .detect({ cwd })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (vcsHandle && vcsHandle.kind !== "git" && vcsHandle.driver.handoff !== undefined) {
+          handledByVcsPlugin = true;
+          const transferred = yield* vcsHandle.driver.handoff
+            .packHandoff({
+              cwd,
+              handoffId: handoff.handoffId,
+              description: `XellCode handoff: ${thread.title}`,
+            })
+            .pipe(
+              Effect.mapError(
+                (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
+              ),
+            );
+          if (transferred) {
+            vcsHandoff = {
+              vcsKind: transferred.vcsKind,
+              ref: transferred.ref,
+              ...(transferred.branch !== undefined ? { branch: transferred.branch } : {}),
+              ...(transferred.summary !== undefined ? { summary: transferred.summary } : {}),
+            };
+          }
+        }
+      }
       const packed =
-        projectId === undefined || cwd === undefined || saved || recovery.upload
+        handledByVcsPlugin ||
+        projectId === undefined ||
+        cwd === undefined ||
+        saved ||
+        recovery.upload
           ? undefined
           : yield* git
               .pack({
@@ -840,9 +893,11 @@ const make = Effect.gen(function* () {
       );
       const continuation =
         handoff.continuationPrompt ??
-        (bundle === undefined && scratch === undefined
-          ? "This thread was moved here with its conversation. Continue where it left off."
-          : DEFAULT_CONTINUATION);
+        (vcsHandoff !== undefined
+          ? `This thread was moved here from another machine with ${vcsHandoff.summary ?? `${vcsHandoff.vcsKind} transfer ${vcsHandoff.ref}`} applied to your workspace. Continue where it left off.`
+          : bundle === undefined && scratch === undefined
+            ? "This thread was moved here with its conversation. Continue where it left off."
+            : DEFAULT_CONTINUATION);
       const lfsNotice = saved
         ? ` If the moved checkout or its subagent branches contain Git LFS pointers, follow this guidance. ${LFS_DOWNLOAD_GUIDANCE}`
         : recovery.upload?.lfs
@@ -865,6 +920,7 @@ const make = Effect.gen(function* () {
         continuationPrompt: continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice,
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
         ...(bundle === undefined ? {} : { bundle }),
+        ...(vcsHandoff === undefined ? {} : { vcsHandoff }),
       };
       const placement: Pick<OrchestratorMcpThreadImportInput, "group" | "pin"> = {
         ...(thread.group ? { group: thread.group } : {}),
@@ -1122,7 +1178,8 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => undefined),
         ));
       // The move would refuse it once accepted, so no destination is offered.
-      const notGit = cwd !== undefined && !(yield* git.canPack(cwd));
+      const notGit =
+        cwd !== undefined && !(yield* git.canPack(cwd)) && !(yield* canPackVcsPlugin(cwd));
       const scratch =
         notGit &&
         records.thread.worktreePath !== null &&

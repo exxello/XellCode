@@ -1,0 +1,29 @@
+{
+  "name": "@t3tools/vcs-core",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./shared/definition": "./src/shared/definition.ts",
+    "./server/binaryFormatDiff": "./src/server/binaryFormatDiff.ts",
+    "./server/FilesystemCheckpointOps": "./src/server/FilesystemCheckpointOps.ts",
+    "./server/ignoreMatcher": "./src/server/ignoreMatcher.ts",
+    "./server/plugin": "./src/server/plugin.ts",
+    "./server/VcsDriver": "./src/server/VcsDriver.ts",
+    "./server/VcsHost": "./src/server/VcsHost.ts",
+    "./server/worktreeContentsWorker": "./src/server/worktreeContentsWorker.ts"
+  },
+  "scripts": {
+    "test": "vp test run --config ../../vite.config.ts --dir ."
+  },
+  "dependencies": {
+    "@t3tools/contracts": "workspace:*",
+    "@t3tools/shared": "workspace:*",
+    "diff": "8.0.3",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

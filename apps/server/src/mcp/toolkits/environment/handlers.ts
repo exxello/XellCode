@@ -292,6 +292,7 @@ const machine = Effect.gen(function* () {
       snapshot.diskFreeBytes === undefined || snapshot.diskFreeBytes === null
         ? null
         : gigabytes(snapshot.diskFreeBytes),
+    ...(snapshot.activeRuns === undefined ? {} : { activeRuns: snapshot.activeRuns }),
   };
 });
 

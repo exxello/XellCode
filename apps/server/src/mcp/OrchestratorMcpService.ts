@@ -65,6 +65,8 @@ import {
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
+  type OrchestratorMcpClusterLoadInput,
+  type OrchestratorMcpClusterLoadResult,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
@@ -151,7 +153,8 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { makeVcsManagerAdapter } from "../git/vcsManagerAdapter.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -194,6 +197,7 @@ import {
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as PeerLoadBalancer from "../peer/PeerLoadBalancer.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
@@ -299,6 +303,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadForceStopInput,
   ) => Effect.Effect<OrchestrationV2ForceStopThreadResult, OrchestratorMcpFailure>;
+  readonly clusterLoad: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpClusterLoadInput,
+  ) => Effect.Effect<OrchestratorMcpClusterLoadResult, OrchestratorMcpFailure>;
 }
 
 export class OrchestratorMcpService extends Context.Service<
@@ -1705,9 +1713,11 @@ const make = Effect.gen(function* () {
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const projects = yield* ProjectService.ProjectService;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
-  const gitDriver = yield* GitVcsDriver.GitVcsDriver;
+  const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
+  const gitDriver = makeVcsManagerAdapter(vcsRegistry);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const peerLoadBalancerOpt = yield* Effect.serviceOption(PeerLoadBalancer.PeerLoadBalancer);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -3469,6 +3479,36 @@ const make = Effect.gen(function* () {
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
       const title = firstLineTitle(input.title);
+      const prepareCarriedShelfTask = Effect.fnUntraced(function* (
+        scope: McpThreadInvocationScope,
+        task: string,
+      ) {
+        if (input.carryShelf !== true) return task;
+        const parentRecords = yield* loadThreadRecords(scope.thread.threadId, []);
+        const cwd = yield* parentWorkspaceCwd(parentRecords);
+        if (cwd === undefined) return task;
+        const handle = yield* vcsRegistry.detect({ cwd }).pipe(Effect.orElseSucceed(() => null));
+        if (!handle?.driver.handoff) return task;
+        const shelfId = (yield* random.uuidV4()).replaceAll("-", "").slice(0, 12);
+        const transferred = yield* handle.driver.handoff
+          .packHandoff({
+            cwd,
+            handoffId: `delegate-${shelfId}`,
+            description: `XellCode delegated task: ${title ?? promptTitle(task)}`,
+          })
+          .pipe(
+            Effect.mapError((error) =>
+              failure("orchestration_error", `Unable to shelve local edits: ${error.message}`),
+            ),
+          );
+        if (transferred === null) return task;
+        const summary = transferred.summary ?? `${transferred.vcsKind} shelf ${transferred.ref}`;
+        const unshelveHint =
+          transferred.vcsKind === "perforce"
+            ? `Run \`p4 unshelve -s ${transferred.ref}\` in this workspace before editing.`
+            : `Apply ${transferred.vcsKind} transfer ${transferred.ref} before editing.`;
+        return `[Carried ${summary}${transferred.branch ? ` from ${transferred.branch}` : ""}. ${unshelveHint}]\n\n${task}`;
+      });
       const environmentId =
         input.target === undefined
           ? undefined
@@ -3476,9 +3516,11 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        const task = yield* prepareCarriedShelfTask(scope, input.task);
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
+          task,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
         });
@@ -3487,6 +3529,29 @@ const make = Effect.gen(function* () {
           : readTask(scope, taskId, false, true);
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      if (input.target?.routing === "auto" && Option.isSome(peerLoadBalancerOpt)) {
+        const chosen = yield* peerLoadBalancerOpt.value.selectTarget(scope, {
+          projectId: input.target.projectId ?? parent.thread.projectId,
+          driverKind: input.target.driverKind,
+          providerInstanceId: input.target.providerInstanceId,
+        });
+        if (!chosen.isLocal) {
+          const task = yield* prepareCarriedShelfTask(scope, input.task);
+          const { taskId } = yield* remoteDelegation.delegate(scope, {
+            ...input,
+            task,
+            ...(title === undefined ? {} : { title }),
+            target: {
+              ...input.target,
+              environmentId: chosen.environmentId,
+              ...(chosen.projectId !== null ? { projectId: chosen.projectId } : {}),
+            },
+          });
+          return yield* input.mode === "wait"
+            ? awaitTask(scope, taskId, taskId, input.timeoutMs)
+            : readTask(scope, taskId, false, true);
+        }
+      }
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -4763,6 +4828,35 @@ const make = Effect.gen(function* () {
           ),
         );
     }),
+    clusterLoad: Effect.fn("OrchestratorMcpService.clusterLoad")(function* (callerScope, input) {
+      yield* requireCapability(callerScope);
+      if (Option.isNone(peerLoadBalancerOpt)) {
+        return yield* failure(
+          "orchestration_error",
+          "Cluster load balancing is unavailable in this environment.",
+        );
+      }
+      let projectId = input.projectId;
+      if (projectId === undefined && callerScope.thread !== undefined) {
+        const caller = yield* loadThreadRecords(callerScope.thread.threadId, []).pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        projectId = caller?.thread.projectId;
+      }
+      const inspection = yield* peerLoadBalancerOpt.value.inspectCluster(callerScope, {
+        ...(projectId === undefined ? {} : { projectId }),
+        ...(input.driverKind === undefined ? {} : { driverKind: input.driverKind }),
+        ...(input.providerInstanceId === undefined
+          ? {}
+          : { providerInstanceId: input.providerInstanceId }),
+      });
+      return {
+        canonicalKey: inspection.canonicalKey,
+        supportsWorktrees: inspection.supportsWorktrees,
+        recommendedEnvironmentId: inspection.recommendedEnvironmentId,
+        machines: inspection.machines.map(({ pressure: _pressure, ...machine }) => machine),
+      };
+    }),
   });
 });
 
@@ -4774,7 +4868,7 @@ export const layer: Layer.Layer<
   | Digest.Digest
   | ThreadManagementService.ThreadManagementService
   | ThreadLaunchService.ThreadLaunchService
-  | GitVcsDriver.GitVcsDriver
+  | VcsDriverRegistry.VcsDriverRegistry
   | ProviderRegistry.ProviderRegistry
   | ProviderAdapterRegistry.ProviderAdapterRegistryV2
   | ScheduledTaskService.ScheduledTaskService

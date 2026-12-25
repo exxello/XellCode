@@ -11,6 +11,7 @@ import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { LocalEnvironmentList } from "./LocalEnvironmentList";
+import { LoadBalancingSettings } from "./LoadBalancingSettings";
 import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
@@ -135,6 +136,7 @@ export function ConnectionsRouteScreen() {
               />
             </Fragment>
           ))}
+        <LoadBalancingSettings />
         <PullRequestRoutingSettings />
       </ScrollView>
     </View>

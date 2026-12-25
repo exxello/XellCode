@@ -18,10 +18,12 @@ export async function runCliCommand() {
   ignoreMacosTypeOfServiceEinval();
   extendConnectionAttemptTimeout();
   if (command === "__remove-worktree-contents") {
-    const { removeWorktreeContents } = await import("./vcs/worktreeContentsWorker.ts");
+    const { removeWorktreeContents } =
+      await import("@t3tools/vcs-core/server/worktreeContentsWorker");
     removeWorktreeContents(process.argv[3]!);
   } else if (command === "__remove-rebuildable-folders") {
-    const { removeRebuildableFolders } = await import("./vcs/worktreeContentsWorker.ts");
+    const { removeRebuildableFolders } =
+      await import("@t3tools/vcs-core/server/worktreeContentsWorker");
     const { text } = await import("node:stream/consumers");
     // A worktree can hold more folders than fit in a Windows command line.
     removeRebuildableFolders(JSON.parse(await text(process.stdin)) as string[]);

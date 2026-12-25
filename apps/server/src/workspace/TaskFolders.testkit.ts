@@ -15,7 +15,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import { layerVcsDriverRegistryWithGit } from "../vcs/testing/gitPluginTestLayer.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
 import * as LayoutCommandApprovalWrites from "./LayoutCommandApprovalWrites.ts";
@@ -68,7 +68,7 @@ export const layerTaskFoldersWithGit = (
     ),
   ).pipe(
     Layer.provide(GitWorkflowService.layerGitOnly),
-    Layer.provide(VcsDriverRegistry.layer),
+    Layer.provide(layerVcsDriverRegistryWithGit()),
     Layer.provide(VcsProcess.layer),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
@@ -176,7 +176,7 @@ export const layerTaskFoldersWithGit = (
       Layer.mergeAll(
         layerProjectStore,
         layerProjectionStore,
-        ServerSettings.layerTest(),
+        ServerSettings.layerTest({ enabledVcsPlugins: { git: true } }),
         sqlite,
         Layer.effect(
           VcsProcess.VcsProcess,

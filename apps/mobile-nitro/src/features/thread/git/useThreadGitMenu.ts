@@ -83,7 +83,7 @@ export function compactStatus(status: VcsStatusResult | null, resolve: MessageRe
 /** apps/mobile's GitOverview status line: changes, ahead/behind and the open PR. */
 export function statusSummary(status: VcsStatusResult | null, resolve: MessageResolver): string {
   if (status === null) return resolve(msg("Loading branch status\u2026"));
-  if (!status.isRepo) return resolve(msg("Not a git repository"));
+  if (!status.isRepo) return resolve(msg("Not a repository"));
   const fileCount = status.workingTree.fileCount ?? status.workingTree.files.length;
   const parts = [
     status.hasWorkingTreeChanges
@@ -163,10 +163,10 @@ export function useThreadGitMenu(input: {
   const quickAction = (() => {
     if (!isRepo) {
       return {
-        label: m(msg("Git unavailable")),
+        label: m(msg("Version control unavailable")),
         disabled: true,
         kind: "show_hint" as const,
-        hint: m(msg("This workspace is not a git repository.")),
+        hint: m(msg("This workspace is not a version-controlled repository.")),
       };
     }
     const action = resolveQuickAction(

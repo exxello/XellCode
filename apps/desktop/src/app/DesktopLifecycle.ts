@@ -246,13 +246,19 @@ const make = (quit: QuitState): DesktopLifecycle["Service"] => ({
         return;
       }
       // Startup already acted on the app link that launched it; passing it on replays it.
-      const appLinkPrefix = `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}:`;
+      const appLinkPrefixes = [
+        `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}:`,
+        environment.isDevelopment ? "t3code-dev:" : "t3code:",
+      ];
       const args = yield* HostProcess.Arguments;
       yield* electronApp.relaunch({
         execPath: channelSwitch?.execPath ?? (yield* HostProcess.ExecutablePath),
         args: channelSwitch
           ? []
-          : args.slice(1).filter((arg) => !arg.toLowerCase().startsWith(appLinkPrefix)),
+          : args.slice(1).filter((arg) => {
+              const lower = arg.toLowerCase();
+              return !appLinkPrefixes.some((prefix) => lower.startsWith(prefix));
+            }),
       });
       yield* electronApp.exit(0);
     }).pipe(

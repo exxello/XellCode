@@ -8,6 +8,7 @@ import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestratio
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -24,7 +25,6 @@ import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.t
 import * as Project from "../../../project/ProjectService.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ProviderRegistryMock from "../../../provider/testUtils/providerRegistryMock.ts";
-import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
@@ -75,6 +75,7 @@ const clientLaunchHarness = (input: {
       capabilities: { repositoryIdentity: false },
     },
     settings: {
+      enabledVcsPlugins: { git: true },
       fallbackModelSelection: input.fallbackModel ?? null,
       ...(input.defaultAutoPull === undefined ? {} : { defaultAutoPull: input.defaultAutoPull }),
       ...(input.defaultRuntimeMode === undefined

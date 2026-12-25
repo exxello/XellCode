@@ -1,52 +1,39 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  formatHostLoadSummary,
+  LOAD_BALANCING_PREFERENCES,
+  loadPreferenceForWeight,
+  summarizeLoadPreferences,
+} from "@t3tools/client-runtime/load-balancing";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 
 import {
   useClientSettings,
   useClientSettingsHydrated,
   updateClientSettings,
 } from "~/hooks/useSettings";
-import type { MessageResolver } from "~/i18n/messages";
 import type { EnvironmentPresentation } from "~/state/environments";
+import { serverEnvironment } from "~/state/server";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { EnvironmentRow, EnvironmentTransportLabel } from "./EnvironmentRow";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { useSearchableSetting } from "./settingsSearch";
 
-const preferences = [
-  { value: 100, label: msg("Prefer") },
-  { value: 50, label: msg({ context: "load balancing preference" })`Normal` },
-  { value: 25, label: msg("Less often") },
-  { value: 0, label: msg("Manual only") },
-] as const;
-
-const summaryLabels = {
-  100: ({ environment }: { environment: string }) => msg`${{ environment }} prefer`,
-  25: ({ environment }: { environment: string }) => msg`${{ environment }} less often`,
-  0: ({ environment }: { environment: string }) => msg`${{ environment }} manual only`,
-} as const;
-
-type LoadPreference = (typeof preferences)[number]["value"];
-
-function loadPreferenceForWeight(weight: number | undefined): LoadPreference {
-  if (weight === undefined || weight === 50) return 50;
-  if (weight === 0) return 0;
-  return weight < 50 ? 25 : 100;
-}
-
-function summarizeLoadPreferences(
-  environments: ReadonlyArray<Pick<EnvironmentPresentation, "environmentId" | "label">>,
-  weights: Readonly<Record<string, number>>,
-  resolve: MessageResolver,
-): string | null {
-  const parts = environments.flatMap((environment) => {
-    const preference = loadPreferenceForWeight(weights[environment.environmentId]);
-    return preference === 50
-      ? []
-      : [resolve(summaryLabels[preference]({ environment: environment.label }))];
-  });
-  return parts.length === 0 ? null : parts.join(" · ");
+function EnvironmentLoadSubtitle({ environment }: { environment: EnvironmentPresentation }) {
+  const m = useMessages();
+  const resourcesResult = useAtomValue(
+    serverEnvironment.hostResources({ environmentId: environment.environmentId, input: {} }),
+  );
+  const loadSummary =
+    resourcesResult._tag === "Success" ? formatHostLoadSummary(resourcesResult.value, m) : null;
+  return (
+    <>
+      <EnvironmentTransportLabel environment={environment} />
+      {loadSummary ? <span className="text-muted-foreground/80"> · {loadSummary}</span> : null}
+    </>
+  );
 }
 
 export function LoadBalancingSettings({
@@ -62,7 +49,7 @@ export function LoadBalancingSettings({
   const settingsHydrated = useClientSettingsHydrated();
   const gt = useGT();
   const m = useMessages();
-  const items = preferences.map((entry) => ({ ...entry, label: m(entry.label) }));
+  const items = LOAD_BALANCING_PREFERENCES.map((entry) => ({ ...entry, label: m(entry.label) }));
 
   if (environments.length < 2) return null;
 
@@ -87,8 +74,8 @@ export function LoadBalancingSettings({
     >
       <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
         <T>
-          New threads in shared projects start on the machine with the most free CPU and memory,
-          weighted by each machine's preference.
+          New threads in shared projects start on the machine with the most free CPU, memory, and
+          idle capacity, weighted by each machine's preference.
         </T>
       </p>
       {environments.map((environment) => (
@@ -96,7 +83,13 @@ export function LoadBalancingSettings({
           key={environment.environmentId}
           kind={resolveEnvironmentMachineKind(environment.serverConfig)}
           label={environment.label}
-          subtitle={<EnvironmentTransportLabel environment={environment} />}
+          subtitle={
+            environment.connection.phase === "connected" ? (
+              <EnvironmentLoadSubtitle environment={environment} />
+            ) : (
+              <EnvironmentTransportLabel environment={environment} />
+            )
+          }
         >
           <Select
             items={items}

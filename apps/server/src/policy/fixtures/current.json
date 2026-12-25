@@ -34,6 +34,7 @@
     "defaultTheme": { "value": "", "locked": true },
     "defaultThemeSetAt": { "value": "", "locked": true },
     "defaultThreadEnvMode": { "value": "worktree", "locked": true },
+    "defaultVcsPlugin": { "value": null, "locked": true },
     "deviceHosts": {
       "value": [{ "kind": "ssh", "id": "mac-1", "label": "Mac 1", "target": "ci@mac-1" }],
       "locked": true
@@ -49,6 +50,7 @@
     "enableDeviceSupport": { "value": false, "locked": true },
     "enablePreviewTunnel": { "value": false, "locked": true },
     "enableProviderUpdateChecks": { "value": true, "locked": true },
+    "enabledVcsPlugins": { "value": {}, "locked": true },
     "environmentIcon": { "value": null, "locked": true },
     "environmentName": { "value": "", "locked": true },
     "fallbackModelSelection": { "value": null, "locked": true },
@@ -142,6 +144,7 @@
       "locked": true
     },
     "usagePriceOverrides": { "value": {}, "locked": true },
+    "vcsPluginModules": { "value": [], "locked": true },
     "workflowSkippedRunsKept": { "value": 500, "locked": true },
     "workflowsEnabled": { "value": false, "locked": true },
     "worktreeCleanup": { "value": { "mode": "off" }, "locked": true },

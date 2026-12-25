@@ -14,7 +14,7 @@ import sharp from "sharp";
 type IconVariant = "dev" | "nightly" | "prod";
 
 const ADAPTIVE_CANVAS = 432;
-const TEXT = { x: 15.53, y: 37, width: 94.5, height: 57 };
+const TEXT = { x: 15, y: 36, width: 97.74, height: 56 };
 const WORDMARK_FRACTION = 0.48;
 const COMPOSER_CANVAS_PT = 1024;
 const SVG_DENSITY = 300;
@@ -75,11 +75,14 @@ const readLayerSource = Effect.fn("androidIcons.readLayerSource")(function* (
 const renderForeground = Effect.fn("androidIcons.renderForeground")(function* (
   repositoryRoot: string,
   size: number,
+  monochrome = false,
 ) {
   const text = yield* readLayerSource(repositoryRoot, "prod", "text.svg");
-  const paths = text.match(/<path[^>]*\/>/g) ?? [];
+  const paths = (text.match(/<path[^>]*\/>/g) ?? []).map((entry) =>
+    monochrome ? entry.replace(/fill="[^"]*"/g, 'fill="#FFFFFF"') : entry,
+  );
   return yield* rasterize(
-    "foreground",
+    monochrome ? "monochrome-mark" : "foreground",
     canvasSvg(size, `<g transform="${wordmarkTransform(size)}">${paths.join("")}</g>`),
     size,
   );
@@ -152,10 +155,11 @@ const exportAndroidIcons = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const repositoryRoot = path.resolve(import.meta.dirname, "..");
-  const wordmark = yield* renderForeground(repositoryRoot, ADAPTIVE_CANVAS);
+  const foreground = yield* renderForeground(repositoryRoot, ADAPTIVE_CANVAS, false);
+  const monochromeMark = yield* renderForeground(repositoryRoot, ADAPTIVE_CANVAS, true);
   const outputs = [
-    ["android-icon-foreground.png", wordmark],
-    ["android-icon-mark.png", wordmark],
+    ["android-icon-foreground.png", foreground],
+    ["android-icon-mark.png", monochromeMark],
     [
       "android-icon-background-dev.png",
       yield* renderDevelopmentBackground(repositoryRoot, ADAPTIVE_CANVAS),
@@ -169,6 +173,10 @@ const exportAndroidIcons = Effect.gen(function* () {
     yield* fs.writeFile(path.join(repositoryRoot, OUTPUT_DIRECTORY, name), contents);
     yield* Console.log(`wrote ${OUTPUT_DIRECTORY}/${name}`);
   }
+  const nitroLauncherPath =
+    "apps/mobile-nitro/android/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png";
+  yield* fs.writeFile(path.join(repositoryRoot, nitroLauncherPath), foreground);
+  yield* Console.log(`wrote ${nitroLauncherPath}`);
 });
 
 if (import.meta.main) {

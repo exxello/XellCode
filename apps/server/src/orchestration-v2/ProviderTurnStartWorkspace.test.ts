@@ -17,8 +17,8 @@ import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.t
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
 import * as ServerSettings from "../serverSettings.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as LayoutCommandApprovals from "../workspace/LayoutCommandApprovals.ts";
 import * as WorktreeRestore from "../workspace/restoreMissingWorktree.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -51,7 +51,7 @@ const layerTest = layerRestore.pipe(
   Layer.provideMerge(TaskFolderStore.layer),
   Layer.provideMerge(ProjectStore.layer),
   Layer.provideMerge(layerRealGit),
-  Layer.provideMerge(ServerSettings.layerTest()),
+  Layer.provideMerge(ServerSettings.layerTest({ enabledVcsPlugins: { git: true } })),
   Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provideMerge(NodeServices.layer),
 );

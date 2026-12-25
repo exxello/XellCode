@@ -16,7 +16,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { CHECKPOINT_DIFF_MAX_OUTPUT_BYTES } from "../vcs/VcsDriver.ts";
+import { CHECKPOINT_DIFF_MAX_OUTPUT_BYTES } from "@t3tools/vcs-core/server/VcsDriver";
+import { collapseBinaryFormatPatches } from "@t3tools/vcs-core/server/binaryFormatDiff";
 import {
   checkpointRefForScopeOrdinal,
   nestedScopePaths,
@@ -32,7 +33,6 @@ import {
   type CheckpointServiceError,
 } from "./Errors.ts";
 import * as CheckpointStore from "./CheckpointStore.ts";
-import { collapseBinaryFormatPatches } from "../vcs/binaryFormatDiff.ts";
 import { isGitImport, parseTurnDiffFilesFromNumstat, type TurnDiffFileSummary } from "./Diffs.ts";
 
 // Windows limits a command line to 32,767 characters. Leave room for the rest of git's arguments.

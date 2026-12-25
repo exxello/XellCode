@@ -128,10 +128,11 @@ it.effect("reports every hosting integration in registry order with its sign-in"
       ],
     );
     assert.deepStrictEqual(
-      result.versionControlSystems.map((item) => [item.kind, item.status]),
+      result.versionControlSystems.map((item) => [item.kind, item.status, item.enabled]),
       [
-        ["git", "available"],
-        ["jj", "available"],
+        ["lore", "available", true],
+        ["perforce", "available", true],
+        ["git", "available", false],
       ],
     );
   }).pipe(

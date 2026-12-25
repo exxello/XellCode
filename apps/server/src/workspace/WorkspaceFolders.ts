@@ -31,7 +31,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 
@@ -190,7 +190,10 @@ const folderNames = (
   directoryCandidateNames(entries)
     .filter(
       (name) =>
-        name !== ".git" && name !== "node_modules" && (includeHidden || !name.startsWith(".")),
+        name !== ".git" &&
+        name !== ".lore" &&
+        name !== "node_modules" &&
+        (includeHidden || !name.startsWith(".")),
     )
     .toSorted();
 
@@ -207,12 +210,17 @@ const folderProbes = Effect.fnUntraced(function* (declaredSubmodules?: DeclaredS
   const realPath = (target: string) =>
     probe(fileSystem.realPath(target)).pipe(Effect.orElseSucceed(() => target));
 
-  // A repository is a folder with its own `.git`; a folder deeper inside one is plain files.
+  // A repository is a folder with its own VCS metadata directory (e.g. `.lore` or `.git`).
   // Untraced: it runs once per folder inside the calling operation's span.
   const classify = Effect.fnUntraced(function* (
     folder: ProjectTrackedFolder,
   ): Effect.fn.Return<WorkspaceFolder> {
-    if (yield* exists(path.join(folder.path, ".git"))) return { ...folder, state: "git" };
+    if (
+      (yield* exists(path.join(folder.path, ".lore"))) ||
+      (yield* exists(path.join(folder.path, ".git")))
+    ) {
+      return { ...folder, state: "git" };
+    }
     return { ...folder, state: (yield* exists(folder.path)) ? "plain" : "missing" };
   });
 
@@ -576,7 +584,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const taskFolders = yield* TaskFolderStore.TaskFolderStore;
-  const git = yield* GitVcsDriver.GitVcsDriver;
+  const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
 
   const { exists, realPath, classify } = yield* folderProbes();
 
@@ -682,7 +690,10 @@ const make = Effect.gen(function* () {
         if (recorded.has(folder.path) || !isWithinRoot(path, folder.path, taskFolder.anchor))
           return [];
         const checkout = path.join(taskFolder.root, path.relative(taskFolder.anchor, folder.path));
-        if (recorded.has(checkout) || !(yield* exists(path.join(checkout, ".git")))) return [];
+        const hasVcsMarker =
+          (yield* exists(path.join(checkout, ".lore"))) ||
+          (yield* exists(path.join(checkout, ".git")));
+        if (recorded.has(checkout) || !hasVcsMarker) return [];
         const real = yield* realPath(checkout);
         if (real === cwd || !isWithinRoot(path, real, cwd)) return [];
         return [
@@ -784,21 +795,21 @@ const make = Effect.gen(function* () {
           (folder) =>
             folder.state !== "git"
               ? Effect.succeed(folder)
-              : git
-                  .execute({
-                    operation: "WorkspaceFolders.list.hasCommits",
-                    cwd: folder.path,
-                    args: ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-                    allowNonZeroExit: true,
-                  })
-                  .pipe(
-                    // With `--quiet`, an unresolved HEAD exits 1; a broken repository exits 128.
-                    Effect.map((result) =>
-                      result.exitCode === 1 ? { ...folder, hasCommits: false } : folder,
-                    ),
-                    // Unknown: leave it to the worktree plan, which checks again.
-                    Effect.orElseSucceed(() => folder),
+              : vcsRegistry.detect({ cwd: folder.path }).pipe(
+                  Effect.flatMap((handle) =>
+                    handle === null || !handle.driver.hasCommit
+                      ? Effect.succeed(folder)
+                      : handle.driver
+                          .hasCommit({ cwd: folder.path, refName: "HEAD" })
+                          .pipe(
+                            Effect.map((hasCommits) =>
+                              hasCommits ? folder : { ...folder, hasCommits: false },
+                            ),
+                          ),
                   ),
+                  // Unknown: leave it to the worktree plan, which checks again.
+                  Effect.orElseSucceed(() => folder),
+                ),
           { concurrency: DETECTION_CONCURRENCY },
         ),
       };

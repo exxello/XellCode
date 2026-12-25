@@ -2,7 +2,6 @@ import type {
   SourceControlDiscoveryResult,
   VcsDiscoveryItem,
 } from "@t3tools/contracts/sourceControl";
-import type { VcsDriverKind } from "@t3tools/contracts/vcs";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -12,6 +11,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import { refreshPathFromLoginShell } from "../os-jank.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import {
   detailFromCause,
@@ -20,50 +20,6 @@ import {
   isExecutableOnPath,
 } from "@t3tools/source-control-core/server/discovery";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
-
-interface DiscoveryProbe {
-  readonly label: string;
-  readonly executable?: string;
-  readonly versionArgs?: ReadonlyArray<string>;
-  readonly implemented: boolean;
-  readonly installHint: string;
-}
-
-type VcsProbe = DiscoveryProbe & {
-  readonly kind: VcsDriverKind;
-  readonly executable: string;
-  readonly versionArgs: ReadonlyArray<string>;
-};
-
-interface DiscoveryProbeResult<Kind extends string> {
-  readonly kind: Kind;
-  readonly label: string;
-  readonly executable?: string;
-  readonly implemented: boolean;
-  readonly status: "available" | "missing";
-  readonly version: Option.Option<string>;
-  readonly installHint: string;
-  readonly detail: Option.Option<string>;
-}
-
-const VCS_PROBES: ReadonlyArray<VcsProbe> = [
-  {
-    kind: "git",
-    label: "Git",
-    executable: "git",
-    versionArgs: ["--version"],
-    implemented: true,
-    installHint: "Install Git from https://git-scm.com/downloads or with your package manager.",
-  },
-  {
-    kind: "jj",
-    label: "Jujutsu",
-    executable: "jj",
-    versionArgs: ["--version"],
-    implemented: false,
-    installHint: "Install Jujutsu with `brew install jj` or from https://github.com/jj-vcs/jj.",
-  },
-];
 
 export class SourceControlDiscovery extends Context.Service<
   SourceControlDiscovery,
@@ -76,23 +32,57 @@ export class SourceControlDiscovery extends Context.Service<
 export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const process = yield* VcsProcess.VcsProcess;
+  const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
   // Discovery re-reads the login shell so a tool installed since launch
-  // resolves here and in every later spawn. Thread views, the palette and
-  // mobile also run discovery, so one interactive shell serves a short window.
+  // resolves here and in every later spawn.
   const refreshPath = yield* refreshPathFromLoginShell().pipe(
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     Effect.cachedWithTTL(Duration.seconds(10)),
   );
 
-  const probe = <Kind extends VcsDriverKind>(
-    input: VcsProbe & { readonly kind: Kind },
-  ): Effect.Effect<DiscoveryProbeResult<Kind>> => {
-    const executable = input.executable;
-    const versionArgs = input.versionArgs;
+  const probeVcsPlugin = Effect.fn("SourceControlDiscovery.probeVcsPlugin")(function* (
+    plugin: VcsDriverRegistry.RegisteredVcsPluginInfo,
+  ) {
+    const def = plugin.definition;
+    const base = {
+      kind: def.kind,
+      label: def.label,
+      ...(def.executable ? { executable: def.executable } : {}),
+      implemented: true,
+      enabled: plugin.enabled,
+      defaultEnabled: def.defaultEnabled,
+      description: def.description,
+      source: plugin.source,
+      capabilities: def.capabilities,
+    };
 
-    return process
+    if (!def.executable) {
+      return {
+        ...base,
+        status: "available",
+        version: Option.none<string>(),
+        installHint: def.installHint,
+        detail: Option.none<string>(),
+      } satisfies VcsDiscoveryItem;
+    }
+
+    const executable = def.executable;
+    const versionArgs = def.versionArgs ?? ["--version"];
+    const found = yield* isExecutableOnPath(executable);
+    if (!found) {
+      return {
+        ...base,
+        status: "missing",
+        version: Option.none<string>(),
+        installHint: def.installHint,
+        detail: Option.none<string>(),
+      } satisfies VcsDiscoveryItem;
+    }
+
+    return yield* process
       .run({
         operation: "source-control.discovery.probe",
         command: executable,
@@ -103,67 +93,48 @@ export const make = Effect.gen(function* () {
         appendTruncationMarker: true,
       })
       .pipe(
-        Effect.map(
-          (result) =>
-            ({
-              kind: input.kind,
-              label: input.label,
-              executable,
-              implemented: input.implemented,
-              status: "available" as const,
-              version: Option.orElse(firstNonEmptyLine(result.stdout), () =>
-                firstNonEmptyLine(result.stderr),
-              ),
-              installHint: input.installHint,
-              detail: Option.none<string>(),
-            }) satisfies DiscoveryProbeResult<Kind>,
-        ),
+        Effect.map((result): VcsDiscoveryItem => ({
+          ...base,
+          status: "available",
+          version: Option.orElse(firstNonEmptyLine(result.stdout), () =>
+            firstNonEmptyLine(result.stderr),
+          ),
+          installHint: def.installHint,
+          detail: Option.none<string>(),
+        })),
         Effect.catch((cause) =>
           Effect.gen(function* () {
-            const installHint = yield* failedProbeHint(input, cause);
+            const installHint = yield* failedProbeHint(
+              { executable, versionArgs, installHint: def.installHint },
+              cause,
+            );
             return {
-              kind: input.kind,
-              label: input.label,
-              executable,
-              implemented: input.implemented,
-              status: "missing" as const,
+              ...base,
+              status: "missing",
               version: Option.none<string>(),
               installHint,
               detail: detailFromCause(cause),
-            } satisfies DiscoveryProbeResult<Kind>;
+            } satisfies VcsDiscoveryItem;
           }),
         ),
       );
-  };
+  });
 
   return SourceControlDiscovery.of({
     discover: Effect.andThen(
       refreshPath,
-      Effect.all(
-        {
-          versionControlSystems: Effect.all(
-            VCS_PROBES.map((entry) =>
-              Effect.flatMap(isExecutableOnPath(entry.executable), (found) =>
-                found
-                  ? probe(entry)
-                  : Effect.succeed({
-                      kind: entry.kind,
-                      label: entry.label,
-                      executable: entry.executable,
-                      implemented: entry.implemented,
-                      status: "missing" as const,
-                      version: Option.none<string>(),
-                      installHint: entry.installHint,
-                      detail: Option.none<string>(),
-                    }),
-              ),
-            ) as ReadonlyArray<Effect.Effect<VcsDiscoveryItem>>,
-            { concurrency: "unbounded" },
-          ),
-          sourceControlProviders: sourceControlProviders.discover,
-        },
-        { concurrency: "unbounded" },
-      ),
+      Effect.gen(function* () {
+        const plugins = yield* vcsRegistry.listPlugins();
+        return yield* Effect.all(
+          {
+            versionControlSystems: Effect.forEach(plugins, probeVcsPlugin, {
+              concurrency: "unbounded",
+            }),
+            sourceControlProviders: sourceControlProviders.discover,
+          },
+          { concurrency: "unbounded" },
+        );
+      }),
     ),
   });
 });

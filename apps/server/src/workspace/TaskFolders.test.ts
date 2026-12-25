@@ -23,11 +23,14 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+
 import { makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { layerGitVcsDriver } from "../vcs/testing/gitPluginTestLayer.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import {
@@ -44,7 +47,8 @@ const layerFor = (state: TaskFoldersTestState, policy?: ManagedPolicyDocument) =
   layerTaskFoldersWithGit(state, policy).pipe(
     Layer.provideMerge(ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
     Layer.provideMerge(
-      GitVcsDriver.layer.pipe(
+      layerGitVcsDriver.pipe(
+        Layer.provide(VcsProcess.layer),
         Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-task-folders-" })),
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),

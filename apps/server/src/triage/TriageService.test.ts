@@ -10,9 +10,15 @@ import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import {
+  layerGitVcsDriver,
+  makeVcsDriverRegistryFromGitDriver,
+} from "../vcs/testing/gitPluginTestLayer.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TriageService from "./TriageService.ts";
 import { pickSourceRef } from "./TriageService.ts";
@@ -30,7 +36,7 @@ it("clones the server's release tag, peeling annotated tags to their commit", ()
   );
 });
 
-const TestLayer = GitVcsDriver.layer.pipe(
+const TestLayer = layerGitVcsDriver.pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-triage-service-" })),
   Layer.provideMerge(VcsProcess.layer),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -57,22 +63,25 @@ const makeTriage = (
     const commands: string[] = [];
     const triage = yield* Layer.build(TriageService.layer).pipe(
       Effect.map(Context.get(TriageService.TriageService)),
-      Effect.provideService(GitVcsDriver.GitVcsDriver, {
-        ...git,
-        execute: (input) => {
-          const command = input.args[0] ?? "";
-          commands.push(command);
-          return answer(command, input).pipe(
-            Effect.map((stdout) => ({
-              exitCode: ChildProcessSpawner.ExitCode(0),
-              stdout,
-              stderr: "",
-              stdoutTruncated: false,
-              stderrTruncated: false,
-            })),
-          );
-        },
-      }),
+      Effect.provideService(
+        VcsDriverRegistry.VcsDriverRegistry,
+        makeVcsDriverRegistryFromGitDriver({
+          ...git,
+          execute: (input) => {
+            const command = input.args[0] ?? "";
+            commands.push(command);
+            return answer(command, input).pipe(
+              Effect.map((stdout) => ({
+                exitCode: ChildProcessSpawner.ExitCode(0),
+                stdout,
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              })),
+            );
+          },
+        }),
+      ),
     );
     return { triage, commands };
   });

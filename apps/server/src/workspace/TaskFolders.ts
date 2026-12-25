@@ -57,12 +57,9 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import type { VcsCreateWorktreeProgress } from "@t3tools/vcs-core/server/VcsDriver";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import {
-  removeEmptyDirectory,
-  type RemoveEmptyDirectoryError,
-} from "../vcs/removeEmptyDirectory.ts";
+import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
@@ -181,7 +178,7 @@ export class TaskFolders extends Context.Service<
        * declares one gets no worktree without it: the default layout is not what it asked for.
        */
       readonly projectCommands: ProjectCommandsNow;
-      readonly projectProgress?: GitVcsDriver.CreateWorktreeProgress;
+      readonly projectProgress?: VcsCreateWorktreeProgress;
       /** As soon as the folder is recorded, so a cancelled caller knows what to remove. */
       readonly onClaimed?: (taskFolder: TaskFolder, branch: string) => Effect.Effect<void>;
       readonly onRepository?: (progress: {
@@ -459,7 +456,6 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const git = yield* GitWorkflowService.GitWorkflowService;
-  const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const store = yield* TaskFolderStore.TaskFolderStore;
   const processes = yield* VcsProcess.VcsProcess;
   const hostEnvironment = yield* HostProcess.Environment;
@@ -474,8 +470,9 @@ const make = Effect.gen(function* () {
 
   const exists = (target: string) =>
     fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false));
-  // Git needs a gitfile or a `.git` directory with HEAD; tools can leave just `.git/info/exclude`.
+  // Detect Lore repositories (`.lore` dir) or Git repositories (gitfile or `.git/HEAD`).
   const isRepository = Effect.fnUntraced(function* (folder: string) {
+    if (yield* exists(path.join(folder, ".lore"))) return true;
     const entry = path.join(folder, ".git");
     const info = yield* fileSystem.stat(entry).pipe(Effect.option);
     if (Option.isNone(info)) return false;
@@ -901,7 +898,7 @@ const make = Effect.gen(function* () {
     const selected = yield* startAt(wanted);
     if (selected) return selected;
     const defaultBranch =
-      (yield* gitDriver.resolveDefaultBranchName(cwd, "origin")) ?? (yield* git.currentBranch(cwd));
+      (yield* git.resolveDefaultBranchName(cwd, "origin")) ?? (yield* git.currentBranch(cwd));
     return (yield* startAt(defaultBranch)) ?? { refName: "HEAD", baseRefName: "HEAD" };
   });
 
@@ -920,7 +917,7 @@ const make = Effect.gen(function* () {
       for (const name of yield* fileSystem.readDirectory(source)) {
         const entry = path.join(source, name);
         const link = path.join(target, name);
-        if (name === ".git" || trackedRepositories.includes(entry)) continue;
+        if (name === ".git" || name === ".lore" || trackedRepositories.includes(entry)) continue;
         if (yield* exists(link)) continue;
         if (trackedRepositories.some((repository) => isWithinRoot(path, repository, entry))) {
           yield* linkFolder(entry, link, trackedRepositories);
@@ -1393,7 +1390,7 @@ const make = Effect.gen(function* () {
                 (reason) =>
                   Cause.isFailReason(reason) &&
                   isGitCommandError(reason.error) &&
-                  reason.error.operation === "GitVcsDriver.createWorktree.createBranch",
+                  reason.error.operation.endsWith(".createWorktree.createBranch"),
               );
             if (branchMissingIn.has(cwd) && !refused) branchMadeIn.push(cwd);
           });

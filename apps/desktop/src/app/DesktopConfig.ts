@@ -37,7 +37,12 @@ export const DesktopConfig = Config.all({
   appDataDirectory: trimmedString("APPDATA"),
   xdgConfigHome: trimmedString("XDG_CONFIG_HOME"),
   xdgDataHome: trimmedString("XDG_DATA_HOME"),
-  t3Home: trimmedString("T3CODE_HOME"),
+  t3Home: trimmedString("XELLCODE_HOME").pipe(
+    Config.map((value) => value),
+    Config.flatMap((primary) =>
+      Option.isSome(primary) ? Config.succeed(primary) : trimmedString("T3CODE_HOME"),
+    ),
+  ),
   devServerUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option),
   /** Development only: its own profile, so side-by-side dev windows don't share one or its lock. */
   userDataDirectoryOverride: trimmedString("T3CODE_DESKTOP_USER_DATA_DIR"),

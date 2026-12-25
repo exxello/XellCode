@@ -7,6 +7,11 @@ import {
   supportsSharedSettingsSync,
 } from "@t3tools/client-runtime/state/shared-settings";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  BUILT_IN_VCS_DEFINITIONS,
+  isVcsPluginEnabled,
+  toggleVcsPluginMap,
+} from "@t3tools/client-runtime/vcs-plugins";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadEnvMode, WorktreeSubmodules } from "@t3tools/contracts/environment";
@@ -80,7 +85,12 @@ const PAGE_PROJECT_KEYS: Record<ServerSettingsPage, readonly ProjectScopedServer
     "sidebarAutoSettleOnMerge",
     "sidebarAutoSettleAfterDays",
   ],
-  "source-control": ["defaultAutoPull", "removeAgentCreditsOnMerge"],
+  "source-control": [
+    "enabledVcsPlugins",
+    "defaultVcsPlugin",
+    "defaultAutoPull",
+    "removeAgentCreditsOnMerge",
+  ],
   worktrees: [
     "newWorktreesStartFromOrigin",
     "worktreeSubmodules",
@@ -881,7 +891,68 @@ export function ServerSettingsScreen() {
 
         {page === "source-control" ? (
           <>
-            {!projectSelected && firstTarget !== null ? (
+            {projectSelected ? (
+              <>
+                <GroupedSection title={m(msg("Version control plugins"))}>
+                  {BUILT_IN_VCS_DEFINITIONS.map((definition) => {
+                    const enabledMap = uniform("enabledVcsPlugins") ?? undefined;
+                    const enabled = isVcsPluginEnabled(
+                      definition.kind,
+                      enabledMap,
+                      definition.defaultEnabled,
+                    );
+                    return (
+                      <ToggleRow
+                        key={`project-vcs:${definition.kind}`}
+                        title={m(msg`${{ label: definition.label }} plugin`)}
+                        description={definition.description}
+                        value={enabled}
+                        disabled={disabledFor("enabledVcsPlugins")}
+                        onChange={(value) =>
+                          write({
+                            enabledVcsPlugins: toggleVcsPluginMap(
+                              enabledMap,
+                              definition.kind,
+                              value,
+                            ),
+                          })
+                        }
+                      />
+                    );
+                  })}
+                </GroupedSection>
+                <GroupedSection title={m(msg("Default version control"))}>
+                  <ChoiceRow
+                    title={m(msg("Automatic"))}
+                    description={m(
+                      msg("Use the first enabled version control plugin for this project."),
+                    )}
+                    selected={!isMixed("defaultVcsPlugin") && uniform("defaultVcsPlugin") === null}
+                    disabled={disabledFor("defaultVcsPlugin")}
+                    onPress={() => write({ defaultVcsPlugin: null })}
+                  />
+                  {BUILT_IN_VCS_DEFINITIONS.filter((definition) =>
+                    isVcsPluginEnabled(
+                      definition.kind,
+                      uniform("enabledVcsPlugins") ?? undefined,
+                      definition.defaultEnabled,
+                    ),
+                  ).map((definition) => (
+                    <ChoiceRow
+                      key={`project-default-vcs:${definition.kind}`}
+                      title={definition.label}
+                      description={definition.description}
+                      selected={
+                        !isMixed("defaultVcsPlugin") &&
+                        uniform("defaultVcsPlugin") === definition.kind
+                      }
+                      disabled={disabledFor("defaultVcsPlugin")}
+                      onPress={() => write({ defaultVcsPlugin: definition.kind })}
+                    />
+                  ))}
+                </GroupedSection>
+              </>
+            ) : firstTarget !== null ? (
               <SourceControlSections target={firstTarget} canWrite={canWrite} />
             ) : null}
             <GroupedSection title={m(msg("Pull requests"))}>
@@ -1065,7 +1136,7 @@ const AGENT_FEEDBACK_CHOICES: ReadonlyArray<{
   {
     mode: "auto",
     title: msg("Automatic"),
-    description: msg("Agents also report T3 Code problems they hit on their own."),
+    description: msg("Agents also report XellCode problems they hit on their own."),
   },
 ];
 

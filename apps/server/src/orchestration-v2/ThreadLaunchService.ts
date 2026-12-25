@@ -62,7 +62,7 @@ import {
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
-import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import type { VcsCreateWorktreeProgress } from "@t3tools/vcs-core/server/VcsDriver";
 import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -952,7 +952,7 @@ const make = Effect.gen(function* () {
         // Set when a repository the project only contains could not get its worktree.
         let leftOutDetail: string | undefined;
         let submoduleProgressReportedAt = Number.NEGATIVE_INFINITY;
-        const progress: GitVcsDriver.CreateWorktreeProgress = {
+        const progress: VcsCreateWorktreeProgress = {
           onWorktreeClaimed: (path) =>
             Effect.sync(() => {
               createdWorktreePath = path;

@@ -1,4 +1,11 @@
 import type { CheckpointRef } from "@t3tools/contracts/baseSchemas";
+import { VcsUnsupportedOperationError } from "@t3tools/contracts/vcs";
+import type {
+  VcsCaptureCheckpointInput,
+  VcsCheckpointOps,
+  VcsCheckpointRange,
+} from "@t3tools/vcs-core/server/VcsDriver";
+import { VcsCheckpointPreparation } from "@t3tools/vcs-core/server/VcsHost";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,13 +14,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import type { CheckpointStoreError } from "./Errors.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import type {
-  VcsCaptureCheckpointInput,
-  VcsCheckpointOps,
-  VcsCheckpointRange,
-} from "../vcs/VcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import * as VcsProcess from "../vcs/VcsProcess.ts";
 
 export type CaptureCheckpointInput = VcsCaptureCheckpointInput;
 
@@ -130,17 +131,16 @@ export const make = Effect.gen(function* () {
 
   const prepareProjectCheckpoint = Effect.fn("CheckpointStore.prepareProjectCheckpoint")(
     function* (cwd: string) {
-      // Hydrating a project can discover folders and persist changes for an unsent draft.
       const projects = yield* ProjectStore.ProjectStoreV2;
       const project = yield* projects.findActiveByWorkspaceRoot(cwd);
       if (Option.isNone(project)) return;
       const root = project.value.workspaceRoot;
       const handle = yield* vcsRegistry.detect({ cwd: root });
-      yield* handle?.driver.checkpoints.prepareCheckpoint?.(root) ?? Effect.void;
+      yield* handle?.driver.checkpoints?.prepareCheckpoint?.(root) ?? Effect.void;
     },
     (effect) =>
       effect.pipe(
-        Effect.provideService(VcsProcess.CheckpointPreparation, true),
+        Effect.provideService(VcsCheckpointPreparation, true),
         Effect.timeout("3 seconds"),
         preparationPermit.withPermitsIfAvailable(1),
         Effect.ignore,
@@ -151,16 +151,34 @@ export const make = Effect.gen(function* () {
     cwd: string,
   ) {
     const handle = yield* vcsRegistry.resolve({ cwd });
+    if (!handle.driver.checkpoints) {
+      return yield* new VcsUnsupportedOperationError({
+        operation: "CheckpointStore.resolveCheckpoints",
+        kind: handle.kind,
+        detail: `${handle.driver.definition.label} does not support checkpoints.`,
+      });
+    }
     return handle.driver.checkpoints satisfies VcsCheckpointOps;
   });
 
-  // The registry reads an unreadable repository as none; ask Git again so that fails here.
   const isGitRepository: CheckpointStore["Service"]["isGitRepository"] = Effect.fn(
     "CheckpointStore.isGitRepository",
   )(function* (cwd) {
-    if ((yield* vcsRegistry.detect({ cwd, requestedKind: "git" })) !== null) return true;
-    const git = yield* vcsRegistry.get("git");
-    return (yield* git.detectRepository(cwd)) !== null;
+    const handle = yield* vcsRegistry.detect({ cwd });
+    if (handle !== null) {
+      return handle.driver.checkpoints !== undefined;
+    }
+    // Check enabled plugins directly so an unreadable repository surfaces its probe error.
+    const plugins = yield* vcsRegistry.listPlugins(cwd);
+    for (const plugin of plugins) {
+      if (!plugin.enabled || !plugin.definition.capabilities.supportsCheckpoints) continue;
+      const driver = yield* vcsRegistry.get(plugin.kind, { cwd });
+      const detected = yield* driver.detectRepository(cwd);
+      if (detected !== null) {
+        return driver.checkpoints !== undefined;
+      }
+    }
+    return false;
   });
 
   const captureCheckpoint: CheckpointStore["Service"]["captureCheckpoint"] = Effect.fn(

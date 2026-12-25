@@ -109,10 +109,10 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
   const quickAction = (() => {
     if (!isRepo) {
       return {
-        label: gt`Git unavailable`,
+        label: gt`Version control unavailable`,
         disabled: true,
         kind: "show_hint" as const,
-        hint: gt`This workspace is not a git repository.`,
+        hint: gt`This workspace is not a version-controlled repository.`,
       };
     }
     const action = resolveQuickAction(gitStatus, busy, isDefaultRef, hasPrimaryRemote, messages);

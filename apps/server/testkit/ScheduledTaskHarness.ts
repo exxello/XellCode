@@ -51,9 +51,11 @@ import * as SourceControlProviderRegistry from "../src/sourceControl/SourceContr
 import * as SourceControlRepositoryService from "../src/sourceControl/SourceControlRepositoryService.ts";
 import * as TerminalManager from "../src/terminal/Manager.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
-import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+import * as ServerVcsHost from "../src/vcs/ServerVcsHost.ts";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
+import * as VcsProjectConfig from "../src/vcs/VcsProjectConfig.ts";
 import * as LayoutCommandApprovals from "../src/workspace/LayoutCommandApprovals.ts";
 import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
@@ -101,26 +103,35 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
   const layerConfig = ServerConfig.layerTest("/repo", {
     prefix: "t3-sched-test-",
   }).pipe(Layer.provide(layerNode));
-  const layerServerSettings = ServerSettings.layerTest();
+  const layerServerSettings = ServerSettings.layerTest({
+    enabledVcsPlugins: { git: true },
+  });
   const layerWorkspacePaths = WorkspacePaths.layer.pipe(Layer.provide(NodeServices.layer));
   const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(layerNode));
+  const layerVcsHost = ServerVcsHost.layer.pipe(
+    Layer.provide(layerVcsProcess),
+    Layer.provide(layerConfig),
+    Layer.provide(layerServerSettings),
+    Layer.provide(layerNode),
+  );
   const layerGit = GitVcsDriver.layer.pipe(
+    Layer.provide(layerVcsHost),
     Layer.provideMerge(layerConfig),
     Layer.provide(layerVcsProcess),
     Layer.provide(layerNode),
   );
-  const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(
+  const layerVcsDriverRegistry = Layer.fresh(VcsDriverRegistry.layer).pipe(
+    Layer.provide(VcsProjectConfig.layer),
+    Layer.provide(layerServerSettings),
     Layer.provide(layerVcsProcess),
     Layer.provide(layerConfig),
     Layer.provide(layerNode),
   );
   const layerGitWorkflow = GitWorkflow.layerGitOnly.pipe(
-    Layer.provide(layerGit),
     Layer.provide(layerVcsDriverRegistry),
     Layer.provide(layerNode),
   );
   const layerCheckpointStore = CheckpointStore.layer.pipe(
-    Layer.provide(layerGit),
     Layer.provide(layerVcsDriverRegistry),
     Layer.provide(layerNode),
   );
@@ -208,7 +219,7 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
         layerConfig,
         layerProjectService,
         layerWorkspacePaths,
-        layerGit,
+        layerVcsDriverRegistry,
         layerGitWorkflow,
         layerNode,
       ),
@@ -310,7 +321,7 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
         layerThreadManagement,
         layerReceipts,
         layerOutbox,
-        layerGit,
+        layerVcsDriverRegistry,
         layerCheckpointStore,
         layerTerminalManager,
         layerTaskFolders,
@@ -334,7 +345,7 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
                   ),
                 ),
               ),
-              Layer.provide(Layer.mergeAll(layerGit, layerConfig, layerNode)),
+              Layer.provide(Layer.mergeAll(layerVcsDriverRegistry, layerConfig, layerNode)),
             ),
           ),
         ),

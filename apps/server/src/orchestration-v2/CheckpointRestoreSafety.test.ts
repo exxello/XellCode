@@ -31,8 +31,7 @@ import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import { layerVcsDriverRegistryWithGit } from "../vcs/testing/gitPluginTestLayer.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import { isCheckpointRestoreIsolated } from "./CheckpointRestoreSafety.ts";
@@ -186,14 +185,13 @@ const makeRealGitRollbackLayer = (options: {
     Layer.provide(NodeServices.layer),
   );
   const vcsProcessLayer = VcsProcess.layer.pipe(Layer.provide(NodeServices.layer));
-  const vcsLayer = Layer.fresh(VcsDriverRegistry.layer).pipe(Layer.provide(vcsProcessLayer));
-  const gitDriverLayer = GitVcsDriver.layer.pipe(
+  const vcsLayer = Layer.fresh(layerVcsDriverRegistryWithGit()).pipe(
+    Layer.provide(vcsProcessLayer),
     Layer.provide(serverConfigLayer),
-    Layer.provide(NodeServices.layer),
+    Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
   );
   const workflowLayer = GitWorkflowService.layerGitOnly.pipe(
     Layer.provide(vcsLayer),
-    Layer.provide(gitDriverLayer),
     Layer.provide(NodeServices.layer),
   );
   const checkpointStoreLayer = Layer.fresh(CheckpointStore.layer).pipe(
@@ -227,6 +225,7 @@ const makeRealGitRollbackLayer = (options: {
       databaseLayer,
       runEffectWorker: false,
       settings: {
+        enabledVcsPlugins: { git: true },
         providerInstances: {
           [options.instanceId]: { driver: DRIVER, enabled: true },
         },
@@ -245,7 +244,7 @@ const makeRealGitRollbackLayer = (options: {
         Layer.mergeAll(
           NodeServices.layer,
           serverConfigLayer,
-          ServerSettings.layerTest(),
+          ServerSettings.layerTest({ enabledVcsPlugins: { git: true } }),
           ThreadCommandExecutor.layer,
           IdAllocator.layer,
           layerNoTaskFolders,

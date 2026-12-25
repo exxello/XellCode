@@ -438,6 +438,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["List", "Listing", "Listed", "linked environments"],
     "environment-links",
   ),
+  t3_cluster_load: tool(
+    ["Inspect", "Inspecting", "Inspected", "cluster machine load"],
+    "environment-read",
+  ),
   t3_environment_link: tool(
     ["Ask to link", "Asking to link", "Asked to link", "an environment"],
     "environment-link",

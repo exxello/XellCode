@@ -310,6 +310,8 @@ const Preferences = Schema.Struct({
   openThreadsAtLastUserMessage: Schema.Boolean,
   /** Fill usage limit bars from 0% to 100% used instead of draining remaining allowance. */
   usageLimitsShowUsed: Schema.Boolean,
+  loadBalancingEnabled: Schema.Boolean,
+  loadBalancingWeights: Schema.Record(Schema.String, Schema.Number),
 });
 export type Preferences = typeof Preferences.Type;
 
@@ -348,7 +350,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   threadSwipes: DEFAULT_THREAD_SWIPES,
   threadRowLayout: {},
   threadRowLayoutSetAt: "",
-  connectionTracesEnabled: true,
+  connectionTracesEnabled: false,
   threadListWorkingShelfExpanded: false,
   threadListCollapsedProjectFolders: [],
   threadListToggledGroups: [],
@@ -369,6 +371,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   resizeImageAttachments: true,
   openThreadsAtLastUserMessage: false,
   usageLimitsShowUsed: false,
+  loadBalancingEnabled: false,
+  loadBalancingWeights: {},
 };
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -633,6 +637,21 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.usageLimitsShowUsed,
       DEFAULT_PREFERENCES.usageLimitsShowUsed,
     ),
+    loadBalancingEnabled: boolOr(
+      record.loadBalancingEnabled,
+      DEFAULT_PREFERENCES.loadBalancingEnabled,
+    ),
+    loadBalancingWeights:
+      typeof record.loadBalancingWeights === "object" &&
+      record.loadBalancingWeights !== null &&
+      !Array.isArray(record.loadBalancingWeights)
+        ? Object.fromEntries(
+            Object.entries(record.loadBalancingWeights as Record<string, unknown>).filter(
+              (entry): entry is [string, number] =>
+                typeof entry[1] === "number" && Number.isFinite(entry[1]),
+            ),
+          )
+        : DEFAULT_PREFERENCES.loadBalancingWeights,
   };
 }
 

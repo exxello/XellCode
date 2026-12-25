@@ -40,8 +40,8 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import type * as GitVcsDriver from "./GitVcsDriver.ts";
-import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
+import type { VcsRemoteStatusDetails } from "@t3tools/vcs-core/server/VcsDriver";
+import { VcsAutomaticFetchInterval } from "@t3tools/vcs-core/server/VcsHost";
 
 const VCS_STATUS_REFRESH_FAILURE_BASE_DELAY = Duration.seconds(30);
 const VCS_STATUS_REFRESH_FAILURE_MAX_DELAY = Duration.minutes(15);
@@ -471,7 +471,7 @@ export const make = Effect.gen(function* () {
   const localRefreshRequests = new Map<string, number>();
   // Upstream details refreshLocalStatus just read, handed once to the PR lookup that
   // follows it so the same no-fetch read is not repeated. Any remote write in between drops them.
-  const upstreamReads = new Map<string, GitVcsDriver.GitRemoteStatusDetails>();
+  const upstreamReads = new Map<string, VcsRemoteStatusDetails>();
   // Belongs to the repository, so it outlives the cached remote a checkout clears.
   const polledRefsRevisions = new Map<string, number>();
   const localRefreshResults = new Map<
@@ -1332,7 +1332,7 @@ export const make = Effect.gen(function* () {
       ),
   );
 
-  // A checkout outside T3 Code, such as `git switch` in the terminal, calls no refresh RPC.
+  // A checkout outside XellCode, such as `git switch` in the terminal, calls no refresh RPC.
   // Rereading remote too, without a fetch, sends the new branch with its own PR and counts.
   const publishCheckedOutRef = Effect.fn("VcsStatusBroadcaster.publishCheckedOutRef")(function* (
     cwd: string,

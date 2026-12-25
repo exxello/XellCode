@@ -16,7 +16,6 @@ import { environmentCacheSize } from "../../connection/cache.ts";
 import { openUrl, t3Platform } from "../../platform/native.ts";
 import { clearEnvironmentCaches } from "../../state/clientCache.ts";
 import { environmentCatalog, environmentPresentations } from "../../state/environments.ts";
-import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Button } from "../../ui/Button.tsx";
@@ -48,10 +47,10 @@ export function AboutScreen() {
         footer={
           isAndroid
             ? m(
-                msg`${{ product: "T3 Code" }} for Android, built on NitroUI. It shares ${{ package: "@t3tools/client-runtime" }} with the other clients.`,
+                msg`${{ product: "XellCode" }} for Android, built on NitroUI. It shares ${{ package: "@t3tools/client-runtime" }} with the other clients.`,
               )
             : m(
-                msg`${{ product: "T3 Code" }} for iOS, built on NitroUI. It shares ${{ package: "@t3tools/client-runtime" }} with the other clients.`,
+                msg`${{ product: "XellCode" }} for iOS, built on NitroUI. It shares ${{ package: "@t3tools/client-runtime" }} with the other clients.`,
               )
         }
       >
@@ -70,7 +69,7 @@ export function AboutScreen() {
         )}
         <GroupedRow
           icon="star.fill"
-          title={m(msg("Rate T3 Code"))}
+          title={m(msg("Rate XellCode"))}
           chevron
           onPress={() => openUrl(storeReviewUrl(storePlatform))}
         />
@@ -121,7 +120,7 @@ export function AboutScreen() {
               detail={
                 presentation.serverConfig === null
                   ? m(msg("Not connected"))
-                  : `T3 Code ${presentation.serverConfig.environment.serverVersion}`
+                  : `XellCode ${presentation.serverConfig.environment.serverVersion}`
               }
             />
           ))}
@@ -527,11 +526,10 @@ function CrashRow(props: { readonly record: StartupCrashRecord }) {
   );
 }
 
-/** Diagnostics: connection traces toggle, 7-day startup crash log, and frame hitch recording. */
+/** Diagnostics: 7-day startup crash log and frame hitch recording. */
 export function DiagnosticsScreen() {
   const theme = useTheme();
   const m = useMessages();
-  const preferences = useAtomValue(preferencesAtom);
   const [crashState, setCrashState] = useState<
     | { readonly status: "loading" }
     | { readonly status: "ready"; readonly records: ReadonlyArray<StartupCrashRecord> }
@@ -556,22 +554,6 @@ export function DiagnosticsScreen() {
 
   return (
     <SettingsPage>
-      <GroupedSection
-        key="connection-traces"
-        title={m(msg("Connection diagnostics"))}
-        footer={m(
-          msg`When the app connects to a computer through ${{ product: "T3 Connect" }}, it records how long each step took, any error type, an ID for this app session, and the app version. Traces never include your threads, prompts, or code.`,
-        )}
-      >
-        <ToggleRow
-          title={m(msg("Send connection traces"))}
-          value={preferences.connectionTracesEnabled}
-          onChange={(connectionTracesEnabled) => {
-            void savePreferences({ connectionTracesEnabled });
-          }}
-        />
-      </GroupedSection>
-
       <GroupedSection key="startup-crashes" title={m(msg("Startup crashes"))}>
         {crashState.status === "loading" ? (
           <View

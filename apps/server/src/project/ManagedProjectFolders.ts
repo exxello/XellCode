@@ -21,7 +21,7 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as ProjectService from "./ProjectService.ts";
 
 export class ScratchUnavailableError extends Schema.TaggedError<ScratchUnavailableError>()(
@@ -35,7 +35,7 @@ export class ScratchUnavailableError extends Schema.TaggedError<ScratchUnavailab
     if (this.repositoryRoot === undefined) {
       return "Threads without a project are not available on this environment.";
     }
-    return `Threads without a project are off because the T3 home ${this.baseDir} is inside the Git repository ${this.repositoryRoot}. If that repository was created by mistake, move ${this.repositoryRoot}/.git out of the way; otherwise point T3CODE_HOME (or --base-dir) at a folder outside it. Then restart T3 Code.`;
+    return `Threads without a project are off because the T3 home ${this.baseDir} is inside the Git repository ${this.repositoryRoot}. If that repository was created by mistake, move ${this.repositoryRoot}/.git out of the way; otherwise point T3CODE_HOME (or --base-dir) at a folder outside it. Then restart XellCode.`;
   }
 }
 
@@ -201,7 +201,7 @@ function namedProjectReadme(name: string): string {
     "",
     `# ${name}`,
     "",
-    "Created in [T3 Code](https://t3.codes).",
+    "Created in [XellCode](https://t3.codes).",
     "",
   ].join("\n");
 }
@@ -236,7 +236,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const gitWorkflow = yield* GitWorkflow.GitWorkflowService;
-  const git = yield* GitVcsDriver.GitVcsDriver;
+  const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
 
@@ -455,43 +455,86 @@ const make = Effect.gen(function* () {
     cwd: string,
     name: string,
   ) {
-    const branch =
-      (yield* git
-        .readConfigValue(cwd, "init.defaultBranch")
-        .pipe(Effect.orElseSucceed(() => null))) ?? "main";
-    yield* git.execute({
-      operation: "ManagedProjectFolders.init",
-      cwd,
-      args: ["init", `--initial-branch=${branch}`],
-      timeoutMs: 10_000,
-    });
     yield* fileSystem.writeFileString(path.join(cwd, "README.md"), namedProjectReadme(name));
     yield* fileSystem.makeDirectory(path.join(cwd, "assets"));
     yield* fileSystem.writeFileString(
       path.join(cwd, "assets", "icon.svg"),
       namedProjectIconSvg(name),
     );
-    // Force explicit filenames so global ignore rules cannot drop them, and keep
-    // core.safecrlf=true from refusing the LF files under CRLF conversion.
-    yield* git.execute({
-      operation: "ManagedProjectFolders.add",
-      cwd,
-      args: ["-c", "core.safecrlf=false", "add", "--force", "--", "README.md", "assets/icon.svg"],
-      timeoutMs: 10_000,
-    });
-    return yield* git
-      .execute({
-        operation: "ManagedProjectFolders.commit",
-        cwd,
-        args: ["commit", "--message", "Initial commit"],
-        allowNonZeroExit: true,
+
+    const defaultKind = yield* vcsRegistry
+      .resolveDefaultProvisioningKind(cwd)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (defaultKind === null) {
+      return undefined;
+    }
+
+    const driver = yield* vcsRegistry
+      .get(defaultKind, { cwd })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (driver === null) {
+      return undefined;
+    }
+
+    const initOutcome = yield* driver.initRepository({ cwd, kind: defaultKind }).pipe(
+      Effect.as(undefined as string | undefined),
+      Effect.catch((error) => Effect.succeed(error.message)),
+    );
+    if (initOutcome !== undefined) {
+      return initOutcome;
+    }
+
+    if (defaultKind === "git" && driver.remoteHostOps) {
+      const addResult = yield* driver.remoteHostOps
+        .execute({
+          operation: "ManagedProjectFolders.scaffold.add",
+          cwd,
+          args: [
+            "-c",
+            "core.safecrlf=false",
+            "add",
+            "--force",
+            "--",
+            "README.md",
+            "assets/icon.svg",
+          ],
+          allowNonZeroExit: true,
+          timeoutMs: 30_000,
+        })
+        .pipe(Effect.catch((error) => Effect.succeed({ exitCode: 1, stderr: error.message })));
+      if (addResult.exitCode !== 0) {
+        return describeCommitFailure(addResult.stderr);
+      }
+      const commitResult = yield* driver.remoteHostOps
+        .execute({
+          operation: "ManagedProjectFolders.scaffold.commit",
+          cwd,
+          args: ["commit", "--no-gpg-sign", "--no-verify", "-m", "Initial commit"],
+          allowNonZeroExit: true,
+          timeoutMs: 30_000,
+        })
+        .pipe(Effect.catch((error) => Effect.succeed({ exitCode: 1, stderr: error.message })));
+      return commitResult.exitCode === 0 ? undefined : describeCommitFailure(commitResult.stderr);
+    }
+
+    if (!driver.capabilities.supportsCommit || !driver.commit) {
+      return undefined;
+    }
+
+    return yield* driver
+      .commit(cwd, "Initial commit", "", {
+        stage: { filePaths: ["README.md", "assets/icon.svg"] },
         timeoutMs: 30_000,
       })
       .pipe(
-        Effect.map((result) =>
-          result.exitCode === 0 ? undefined : describeCommitFailure(result.stderr),
+        Effect.as(undefined as string | undefined),
+        Effect.catch((error) =>
+          Effect.succeed(
+            error._tag === "VcsNothingToCommitError"
+              ? undefined
+              : describeCommitFailure(error.message),
+          ),
         ),
-        Effect.catch((error) => Effect.succeed(error.message)),
       );
   });
 

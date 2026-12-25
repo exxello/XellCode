@@ -66,7 +66,8 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
-import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import { layerVcsDriverRegistryWithGit } from "../../vcs/testing/gitPluginTestLayer.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as EventSink from "../EventSink.ts";
 import * as EventStore from "../EventStore.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
@@ -2252,7 +2253,8 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer)),
       ).pipe(Layer.provide(database));
       const eventSink = EventSink.layer.pipe(Layer.provide(Layer.mergeAll(stores, database)));
-      const git = GitVcsDriver.layer.pipe(
+      const vcs = layerVcsDriverRegistryWithGit().pipe(
+        Layer.provide(VcsProcess.layer),
         Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "agy-steer-ingest-" })),
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       );
@@ -2262,7 +2264,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         stores,
         eventSink,
         ThreadCommandExecutor.layer,
-        git,
+        vcs,
         instances,
         ProviderEventIngestor.layer.pipe(
           Layer.provide(
@@ -2272,7 +2274,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
               eventSink,
               IdAllocator.layer,
               ThreadCommandExecutor.layer,
-            ).pipe(Layer.provideMerge(git)),
+            ).pipe(Layer.provideMerge(vcs)),
           ),
         ),
       ).pipe(Layer.provideMerge(layerSession));

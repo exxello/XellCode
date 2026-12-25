@@ -11,7 +11,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { SourceControlProviderError, SourceControlProviderInfo } from "./sourceControl.ts";
-import { VcsDriverKind } from "./vcs.ts";
+import { VcsDriverCapabilities, VcsDriverKind } from "./vcs.ts";
 
 const TrimmedNonEmptyStringSchema = TrimmedNonEmptyString;
 const GitFilePath = Schema.String.check(Schema.isNonEmpty());
@@ -228,6 +228,10 @@ const VcsStatusChangeRequest = Schema.Struct({
 
 const VcsStatusLocalShape = {
   isRepo: Schema.Boolean,
+  /** Active VCS plugin kind for this checkout (e.g. "lore", "git"). Absent on non-repos or legacy servers. */
+  vcsKind: Schema.optional(VcsDriverKind),
+  /** Declared capabilities of the active VCS plugin so clients gate actions without guessing. */
+  capabilities: Schema.optional(VcsDriverCapabilities),
   sourceControlProvider: Schema.optional(SourceControlProviderInfo),
   hasPrimaryRemote: Schema.Boolean,
   isDefaultRef: Schema.Boolean,
@@ -316,6 +320,7 @@ export type VcsStatusStreamEvent = typeof VcsStatusStreamEvent.Type;
 
 export const VcsListRefsResult = Schema.Struct({
   isAtRepositoryRoot: Schema.optional(Schema.Boolean),
+  vcsKind: Schema.optional(VcsDriverKind),
   refs: Schema.Array(VcsRef),
   isRepo: Schema.Boolean,
   hasPrimaryRemote: Schema.Boolean,

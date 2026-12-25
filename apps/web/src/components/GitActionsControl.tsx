@@ -137,7 +137,14 @@ import {
   type OfferedSourceControlProviders,
 } from "@t3tools/client-runtime/operations/projects";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import {
+  resolveEffectiveDefaultVcsPlugin,
+  vcsCapabilitiesForStatus,
+  vcsInitActionLabel,
+  vcsTerminologyForCapabilities,
+} from "@t3tools/client-runtime/vcs-plugins";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { useEnvironment } from "~/state/environments";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { ChangeBreakdownGrid } from "./pullRequest/ChangeBreakdownGrid";
 import { useOpenLink } from "~/browser/useOpenLink";
@@ -1564,8 +1571,19 @@ function CheckoutGitActionsControl({
     })();
   };
 
+  const activeEnvironment = useEnvironment(activeEnvironmentId);
+  const vcsCapabilities = vcsCapabilitiesForStatus(gitStatusForActions);
+  const vcsTerms = vcsTerminologyForCapabilities(vcsCapabilities);
+  const defaultVcsPlugin = resolveEffectiveDefaultVcsPlugin({
+    defaultVcsPlugin: activeEnvironment?.serverConfig?.settings.defaultVcsPlugin,
+    enabledVcsPlugins: activeEnvironment?.serverConfig?.settings.enabledVcsPlugins,
+  });
   const canPublishRepository =
-    canWriteSourceControl && isRepo && gitStatusForActions !== null && !hasPrimaryRemote;
+    canWriteSourceControl &&
+    isRepo &&
+    gitStatusForActions !== null &&
+    vcsCapabilities.supportsRemoteHosting &&
+    !hasPrimaryRemote;
   const isDetachedHead = gitStatusForActions?.refName === null;
   const isCleanAndBehind =
     gitStatusForActions !== null &&
@@ -1594,7 +1612,7 @@ function CheckoutGitActionsControl({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt`Git initialization failed`,
+          title: gt`Repository initialization failed`,
           description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
           ...(threadToastData !== undefined ? { data: threadToastData } : {}),
         }),
@@ -1661,19 +1679,27 @@ function CheckoutGitActionsControl({
       ) : null}
       {isDetachedHead && (
         <p className="px-2 py-1.5 text-xs text-warning">
-          {gt`Detached HEAD: create and check out a branch to enable push and ${select(
-            { term: changeRequestTermKind(changeRequestTerminology) },
-            {
-              mr: "merge request",
-              cr: "change request",
-              other: "pull request",
-            },
-          )} actions.`}
+          {vcsCapabilities.supportsChangeRequests
+            ? gt`Detached HEAD: create and check out a branch to enable push and ${select(
+                { term: changeRequestTermKind(changeRequestTerminology) },
+                {
+                  mr: "merge request",
+                  cr: "change request",
+                  other: "pull request",
+                },
+              )} actions.`
+            : gt`Detached HEAD: create and check out a branch to enable push actions.`}
         </p>
       )}
       {isCleanAndBehind && (
         <p className="px-2 py-1.5 text-xs text-warning">
-          <T>Behind upstream. Pull/rebase first.</T>
+          {vcsTerms.pull === "Pull" ? (
+            <T>Behind upstream. Pull/rebase first.</T>
+          ) : (
+            <T>
+              Behind upstream. <Var>{vcsTerms.pull}</Var> first.
+            </T>
+          )}
         </p>
       )}
       {gitStatusError && <p className="px-2 py-1.5 text-xs text-destructive">{gitStatusError}</p>}
@@ -1690,12 +1716,16 @@ function CheckoutGitActionsControl({
           variant="ghost"
           part="row"
           panel
-          disabled={!canWriteSourceControl || initAction.isPending}
+          disabled={!canWriteSourceControl || initAction.isPending || defaultVcsPlugin === null}
           onClick={initializeGit}
         >
           <GitBranchPlusIcon className="size-3.5" aria-hidden />
           <span className={cn("ml-0.5", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
-            {initAction.isPending ? <T>Initializing...</T> : <T>Initialize Git</T>}
+            {initAction.isPending ? (
+              <T>Initializing...</T>
+            ) : (
+              vcsInitActionLabel(defaultVcsPlugin, undefined, messages)
+            )}
           </span>
         </ThreadDetailsControl>
       ) : quietEmptyDraft || (compact && !gitActionProgress && !visibleInlineSuccess) ? null : (

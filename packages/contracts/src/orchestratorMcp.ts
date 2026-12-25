@@ -56,6 +56,7 @@ import {
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+import { VcsHandoffRef } from "./vcs.ts";
 
 const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
 const OrchestratorMcpTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
@@ -150,6 +151,12 @@ export const OrchestratorMcpTarget = Schema.Struct({
         "With `environmentId`: its project to run in. Default: the one with this project's repository.",
     }),
   ),
+  routing: Schema.optional(
+    Schema.Literals(["local", "auto"]).annotate({
+      description:
+        "'auto' picks the least-loaded PC among this machine and reachable linked peers that have this project and provider, spreading parallel tasks across machines. Omit `environmentId` when using 'auto'.",
+    }),
+  ),
 });
 export type OrchestratorMcpTarget = typeof OrchestratorMcpTarget.Type;
 
@@ -205,6 +212,12 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
         "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
+    }),
+  ),
+  carryShelf: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "When delegating to another machine on a shelf-capable VCS (such as Perforce), shelve local uncommitted edits and pass the shelf changelist to the remote task so it can unshelve them.",
     }),
   ),
   mode: Schema.optional(
@@ -878,6 +891,11 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
       snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
     }),
   ),
+  /**
+   * VCS-native change transfer (for example, a Perforce shelved changelist) applied on the
+   * receiving machine's workspace instead of uploading a Git bundle.
+   */
+  vcsHandoff: Schema.optional(VcsHandoffRef),
   // Older receivers reject unknown top-level arguments, but silently discard nested fields.
   subagentBranches: Schema.optional(
     Schema.Array(
@@ -1246,6 +1264,42 @@ export const OrchestratorMcpEnvironmentUnlinkResult = Schema.Struct({
 });
 export type OrchestratorMcpEnvironmentUnlinkResult =
   typeof OrchestratorMcpEnvironmentUnlinkResult.Type;
+
+export const OrchestratorMcpClusterLoadInput = Schema.Struct({
+  projectId: Schema.optional(ProjectId),
+  driverKind: Schema.optional(ProviderDriverKind),
+  providerInstanceId: Schema.optional(ProviderInstanceId),
+});
+export type OrchestratorMcpClusterLoadInput = typeof OrchestratorMcpClusterLoadInput.Type;
+
+export const OrchestratorMcpClusterMachine = Schema.Struct({
+  environmentId: EnvironmentId,
+  label: Schema.String,
+  isLocal: Schema.Boolean,
+  reachable: Schema.Boolean,
+  eligible: Schema.Boolean,
+  ineligibleReason: Schema.NullOr(Schema.String),
+  matchedProjectId: Schema.NullOr(ProjectId),
+  matchedWorkspaceRoot: Schema.NullOr(Schema.String),
+  score: Schema.NullOr(Schema.Number),
+  cpuCount: Schema.NullOr(Schema.Number),
+  cpuUsedPercent: Schema.NullOr(Schema.Number),
+  memoryAvailableGb: Schema.NullOr(Schema.Number),
+  memoryTotalGb: Schema.NullOr(Schema.Number),
+  diskFreeGb: Schema.NullOr(Schema.Number),
+  activeRuns: Schema.Number,
+  pendingReservations: Schema.Number,
+  workspaceBusy: Schema.Boolean,
+});
+export type OrchestratorMcpClusterMachine = typeof OrchestratorMcpClusterMachine.Type;
+
+export const OrchestratorMcpClusterLoadResult = Schema.Struct({
+  canonicalKey: Schema.NullOr(Schema.String),
+  supportsWorktrees: Schema.Boolean,
+  recommendedEnvironmentId: Schema.NullOr(EnvironmentId),
+  machines: Schema.Array(OrchestratorMcpClusterMachine),
+});
+export type OrchestratorMcpClusterLoadResult = typeof OrchestratorMcpClusterLoadResult.Type;
 
 export const OrchestratorMcpDeleteScheduledTaskInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,

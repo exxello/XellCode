@@ -43,6 +43,7 @@ import * as ServerSettingsService from "../src/serverSettings.ts";
 import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
+import * as VcsProjectConfig from "../src/vcs/VcsProjectConfig.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
 
 export interface PullRequestServiceHarnessOptions {
@@ -105,7 +106,10 @@ export function makePullRequestServiceHarness(
     const seededIdentities = new Map<string, RepositoryIdentity | null>();
 
     const layerDatabase = SqlitePersistence.layerMemory;
-    const layerServerSettings = ServerSettingsService.layerTest(input.settings);
+    const layerServerSettings = ServerSettingsService.layerTest({
+      enabledVcsPlugins: { git: true },
+      ...input.settings,
+    });
     const layerServerConfig = ServerConfig.layerTest("/repo", "/tmp").pipe(
       Layer.provide(NodeServices.layer),
     );
@@ -205,6 +209,9 @@ export function makePullRequestServiceHarness(
           layerServerSettings,
           TestSourceControlHost.layer(),
           VcsDriverRegistry.layer.pipe(
+            Layer.provide(VcsProjectConfig.layer),
+            Layer.provide(layerServerSettings),
+            Layer.provide(layerServerConfig),
             Layer.provide(VcsProcess.layer),
             Layer.provide(NodeServices.layer),
           ),

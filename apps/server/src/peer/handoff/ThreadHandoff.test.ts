@@ -213,7 +213,12 @@ const layerOrchestration = (
   );
   return ThreadManagement.layer.pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-    Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
+    Layer.provideMerge(
+      Layer.merge(
+        layerOrchestrator,
+        ServerSettings.layerTest({ enabledVcsPlugins: { git: true } }),
+      ),
+    ),
     Layer.provideMerge(EventSink.layer.pipe(Layer.provide(layerStores))),
     Layer.provideMerge(layerStores),
   );
@@ -305,7 +310,12 @@ const makeLaptop = (
   afterSettleReadsTurns?: Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
-    const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+    const linking = yield* layerLinkingEnvironment(
+      laptop,
+      undefined,
+      undefined,
+      ServerSettings.layerTest({ enabledVcsPlugins: { git: true } }),
+    ).pipe(Layer.build);
     const path = yield* Path.Path;
     const core = yield* layerOrchestration("laptop", laptopRepo, captured, holdTurn).pipe(
       Layer.provideMerge(

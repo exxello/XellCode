@@ -22,6 +22,7 @@ import * as ServerConfig from "../../config.ts";
 import type * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import * as HandoffScratch from "./HandoffScratch.ts";
@@ -54,6 +55,10 @@ export class HandoffImport extends Context.Service<
       readonly bundle: NonNullable<OrchestratorMcpThreadImportInput["bundle"]>;
       readonly subagentBranches?: OrchestratorMcpThreadImportInput["subagentBranches"];
     }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
+    readonly applyVcsHandoff: (input: {
+      readonly repoRoot: string;
+      readonly vcsHandoff: NonNullable<OrchestratorMcpThreadImportInput["vcsHandoff"]>;
+    }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
   }
 >()("t3/peer/handoff/HandoffImport") {}
 
@@ -64,6 +69,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const git = yield* HandoffGit.HandoffGit;
   const uploadOwners = yield* PendingUploadOwners.PendingUploadOwners;
+  const vcsRegistryOpt = yield* Effect.serviceOption(VcsDriverRegistry.VcsDriverRegistry);
 
   const pendingUpload = Effect.fn("HandoffImport.pendingUpload")(function* (
     attachmentId: string,
@@ -115,6 +121,7 @@ const make = Effect.gen(function* () {
     if (
       input.projectId !== undefined ||
       input.bundle !== undefined ||
+      input.vcsHandoff !== undefined ||
       input.worktreePath !== undefined ||
       input.branch !== undefined ||
       input.subagentBranches !== undefined
@@ -233,7 +240,55 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.tapError(() => cleanupPendingUpload));
   });
 
-  return HandoffImport.of({ applyBundle, destination });
+  const applyVcsHandoff: HandoffImport["Service"]["applyVcsHandoff"] = Effect.fn(
+    "HandoffImport.applyVcsHandoff",
+  )(function* (input) {
+    if (Option.isNone(vcsRegistryOpt)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "This environment does not have a VCS plugin registry configured for handoffs.",
+      });
+    }
+    const driver = yield* vcsRegistryOpt.value
+      .get(input.vcsHandoff.vcsKind, { cwd: input.repoRoot })
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: error.message,
+            }),
+        ),
+      );
+    if (!driver.handoff) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `The ${driver.definition.label} VCS plugin does not support cross-machine change handoffs.`,
+      });
+    }
+    const applied = yield* driver.handoff
+      .applyHandoff({
+        cwd: input.repoRoot,
+        handoff: input.vcsHandoff,
+      })
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: error.message,
+            }),
+        ),
+      );
+    return {
+      worktreePath: applied.worktreePath,
+      branch: applied.branch,
+      undo: Effect.void,
+      commit: Effect.void,
+    } satisfies ThreadImportService.ImportedWorkspace;
+  });
+
+  return HandoffImport.of({ applyBundle, applyVcsHandoff, destination });
 });
 
 export const layer = Layer.effect(HandoffImport, make).pipe(

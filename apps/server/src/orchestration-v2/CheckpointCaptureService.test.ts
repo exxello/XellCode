@@ -31,7 +31,7 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import { layerVcsDriverRegistryWithGit } from "../vcs/testing/gitPluginTestLayer.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import type * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as CheckpointCaptureService from "./CheckpointCaptureService.ts";
@@ -699,7 +699,9 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         ),
       ).pipe(Layer.provide(VcsProcess.layer), Layer.provide(layerNode));
       const layerCheckpointStore = Layer.fresh(CheckpointStore.layer).pipe(
-        Layer.provide(Layer.fresh(VcsDriverRegistry.layer).pipe(Layer.provide(layerVcsProcess))),
+        Layer.provide(
+          Layer.fresh(layerVcsDriverRegistryWithGit()).pipe(Layer.provide(layerVcsProcess)),
+        ),
         Layer.provide(layerNode),
       );
       const realEventSink = yield* EventSink.EventSinkV2;

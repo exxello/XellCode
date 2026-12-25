@@ -16,15 +16,27 @@ import * as Layer from "effect/Layer";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as CheckoutCloner from "@t3tools/vcs-git/server/CheckoutCloner";
+import { makeGitVcsDriverCore } from "@t3tools/vcs-git/server/GitVcsDriverCore";
+import {
+  makeWorktreeCheckoutCache,
+  type PreparedCheckout,
+} from "@t3tools/vcs-git/server/worktreeCheckoutCache";
+
 import * as ServerConfig from "../config.ts";
-import * as CheckoutCloner from "./CheckoutCloner.ts";
-import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
-import { makeWorktreeCheckoutCache, type PreparedCheckout } from "./worktreeCheckoutCache.ts";
+import * as ServerVcsHost from "./ServerVcsHost.ts";
+import * as VcsProcess from "./VcsProcess.ts";
 
 // Tests close their own scope first, so background cache builds finish before the temp folder goes.
-const layerTest = ServerConfig.layerTest(process.cwd(), {
-  prefix: "t3-worktree-checkout-cache-test-",
-}).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+const layerTest = ServerVcsHost.layer.pipe(
+  Layer.provide(VcsProcess.layer),
+  Layer.provideMerge(
+    ServerConfig.layerTest(process.cwd(), {
+      prefix: "t3-worktree-checkout-cache-test-",
+    }),
+  ),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
 
 // macOS clones for real; elsewhere `cp -a` stands in, keeping mtimes like a clone does.
 const testCloner = Effect.gen(function* () {

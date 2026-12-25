@@ -66,6 +66,7 @@ const Machine = Schema.Struct({
   memoryAvailableGb: Schema.Number,
   memoryTotalGb: Schema.Number,
   diskFreeGb: Schema.NullOr(Schema.Number),
+  activeRuns: Schema.optionalKey(Schema.Number),
 });
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,

@@ -36,6 +36,7 @@ import * as SourceControlProviderRegistry from "../src/sourceControl/SourceContr
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
+import * as VcsProjectConfig from "../src/vcs/VcsProjectConfig.ts";
 import {
   layerThreadWorktreeRestore,
   ThreadWorktreeRestore,
@@ -316,6 +317,7 @@ export function layerWithRegistry<Error>(
         {
           // Replays were recorded without prompt suggestions, which ask the provider for more.
           promptSuggestionsEnabled: false,
+          enabledVcsPlugins: { git: true },
           responseStreamingMode: options.responseStreamingMode ?? "turn",
           ...(options.continueThreadsAfterServerUpdate === undefined
             ? {}
@@ -348,6 +350,12 @@ export function layerWithRegistry<Error>(
   ).pipe(Layer.provide(McpProviderSessions.layer));
   const layerContinuationRequests =
     options.continuationRequests ?? ProviderContinuationRequests.layer;
+  const layerVcsRegistry = Layer.fresh(VcsDriverRegistry.layer).pipe(
+    Layer.provide(VcsProjectConfig.layer),
+    Layer.provide(layerServerSettings),
+    Layer.provide(layerServerConfig),
+    Layer.provide(VcsProcess.layer),
+  );
   const layerLeaves = Layer.mergeAll(
     registryLayer.pipe(
       Layer.provide(Layer.merge(layerContinuationRequests, layerMcpProviderSessions)),
@@ -381,14 +389,7 @@ export function layerWithRegistry<Error>(
           Layer.effect(
             SourceControlProviderRegistry.SourceControlProviderRegistry,
             SourceControlProviderRegistry.makeWithProviders([]),
-          ).pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                VcsDriverRegistry.layer.pipe(Layer.provide(VcsProcess.layer)),
-                TestSourceControlHost.layer(),
-              ),
-            ),
-          ),
+          ).pipe(Layer.provide(Layer.mergeAll(layerVcsRegistry, TestSourceControlHost.layer()))),
           ProviderInstallationGate.layer,
           FetchHttpClient.layer,
         ),
@@ -417,12 +418,7 @@ export function layerWithRegistry<Error>(
     WorktreeSetupTracker.layer,
   ).pipe(
     Layer.provideMerge(layerLeaves),
-    Layer.provide(
-      CheckpointStore.layer.pipe(
-        Layer.provide(VcsDriverRegistry.layer),
-        Layer.provide(VcsProcess.layer),
-      ),
-    ),
+    Layer.provide(CheckpointStore.layer.pipe(Layer.provide(layerVcsRegistry))),
     Layer.provide(
       Layer.succeed(
         ProjectSetupScriptRunner.ProjectSetupScriptRunner,
@@ -448,6 +444,7 @@ export function layerWithRegistry<Error>(
             ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
         layerMcpProviderSessions,
         McpSessionRegistryTestkit.layer,
+        layerVcsRegistry,
         layerServerSettings,
         layerServerConfig,
       ),

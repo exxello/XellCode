@@ -1,8 +1,34 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-export const VcsDriverKind = Schema.Literals(["git", "jj", "unknown"]);
+/** Open VCS plugin kind slug (e.g. "lore", "git", "jj", or any external plugin id). */
+export const VcsDriverKind = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(64),
+  Schema.isPattern(/^[a-z][a-z0-9-]*$/),
+);
 export type VcsDriverKind = typeof VcsDriverKind.Type;
+
+export const VcsPluginSource = Schema.Literals(["builtin", "external"]);
+export type VcsPluginSource = typeof VcsPluginSource.Type;
+
+export const VcsPluginTerminology = Schema.Struct({
+  branch: Schema.optional(TrimmedNonEmptyString),
+  commit: Schema.optional(TrimmedNonEmptyString),
+  pull: Schema.optional(TrimmedNonEmptyString),
+  push: Schema.optional(TrimmedNonEmptyString),
+  worktree: Schema.optional(TrimmedNonEmptyString),
+});
+export type VcsPluginTerminology = typeof VcsPluginTerminology.Type;
+
+export const VcsFileLockInfo = Schema.Struct({
+  path: TrimmedNonEmptyString,
+  owner: Schema.NullOr(TrimmedNonEmptyString),
+  branch: Schema.optional(TrimmedNonEmptyString),
+  lockedAt: Schema.optional(TrimmedNonEmptyString),
+  ownedByCurrentUser: Schema.optional(Schema.Boolean),
+});
+export type VcsFileLockInfo = typeof VcsFileLockInfo.Type;
 
 export const VcsFreshnessSource = Schema.Literals([
   "live-local",
@@ -21,13 +47,41 @@ export type VcsFreshness = typeof VcsFreshness.Type;
 
 export const VcsDriverCapabilities = Schema.Struct({
   kind: VcsDriverKind,
+  label: Schema.optional(TrimmedNonEmptyString),
+  supportsBranches: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   supportsWorktrees: Schema.Boolean,
   supportsBookmarks: Schema.Boolean,
+  supportsCommit: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  supportsPush: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  supportsPull: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  supportsDiff: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  supportsCheckpoints: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  supportsRemoteHosting: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  supportsChangeRequests: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  supportsFileLocks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Whether the VCS supports shelving/unshelving pending changes across workspaces (for example, Perforce shelves). */
+  supportsShelves: Schema.optional(Schema.Boolean),
   supportsAtomicSnapshot: Schema.Boolean,
   supportsPushDefaultRemote: Schema.Boolean,
+  supportsSubmodules: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  supportsHooks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  supportsBundleHandoff: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   ignoreClassifier: Schema.Literals(["native", "git-compatible-fallback"]),
+  terminology: Schema.optional(VcsPluginTerminology),
 });
 export type VcsDriverCapabilities = typeof VcsDriverCapabilities.Type;
+
+/**
+ * VCS-native cross-machine change transfer reference (for example, a Perforce shelved changelist)
+ * carried by thread handoffs and cross-PC delegation without uploading binary bundles.
+ */
+export const VcsHandoffRef = Schema.Struct({
+  vcsKind: VcsDriverKind,
+  ref: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(256)))),
+  summary: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_000))),
+});
+export type VcsHandoffRef = typeof VcsHandoffRef.Type;
 
 export const VcsRepositoryIdentity = Schema.Struct({
   kind: VcsDriverKind,

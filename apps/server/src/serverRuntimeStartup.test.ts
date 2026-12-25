@@ -27,7 +27,6 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -76,8 +75,12 @@ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
 import { layerTestAnalytics } from "../testkit/AnalyticsFixtures.ts";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
-import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import {
+  layerGitVcsDriver as layerRealGitVcsDriver,
+  makeVcsDriverRegistryFromGitDriver,
+} from "./vcs/testing/gitPluginTestLayer.ts";
 import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import { ThreadWorktreeRestore } from "./workspace/restoreMissingWorktree.ts";
@@ -98,17 +101,43 @@ const layerUnusedVcsProcess = Layer.succeed(
   }),
 );
 
-const layerGitVcsDriver = (overrides: Partial<GitVcsDriver.GitVcsDriver["Service"]> = {}) =>
+const layerStubVcsDriverRegistry = (
+  overrides: Partial<GitVcsDriver.GitVcsDriver["Service"]> = {},
+) =>
   Layer.effect(
-    GitVcsDriver.GitVcsDriver,
-    Effect.map(GitVcsDriver.GitVcsDriver, (base) =>
-      GitVcsDriver.GitVcsDriver.of({
-        ...base,
-        ...overrides,
-      }),
-    ),
+    VcsDriverRegistry.VcsDriverRegistry,
+    Effect.map(GitVcsDriver.GitVcsDriver, (base) => {
+      const registry = makeVcsDriverRegistryFromGitDriver(
+        GitVcsDriver.GitVcsDriver.of({
+          ...base,
+          ...overrides,
+        }),
+      );
+      const handleFor = (cwd: string) =>
+        registry.get("git").pipe(
+          Effect.map((driver): VcsDriverRegistry.VcsDriverHandle => ({
+            kind: "git",
+            repository: {
+              kind: "git",
+              rootPath: TrimmedNonEmptyString.make(cwd),
+              metadataPath: null,
+              freshness: {
+                observedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+                source: "live-local",
+                expiresAt: Option.none(),
+              },
+            },
+            driver,
+          })),
+        );
+      return VcsDriverRegistry.VcsDriverRegistry.of({
+        ...registry,
+        detect: ({ cwd }) => handleFor(cwd),
+        resolve: ({ cwd }) => handleFor(cwd),
+      });
+    }),
   ).pipe(
-    Layer.provide(GitVcsDriver.layer),
+    Layer.provide(layerRealGitVcsDriver),
     Layer.provide(layerUnusedVcsProcess),
     Layer.provide(
       ServerConfig.layerTest(process.cwd(), { prefix: "t3code-startup-git-test-" }).pipe(
@@ -117,41 +146,6 @@ const layerGitVcsDriver = (overrides: Partial<GitVcsDriver.GitVcsDriver["Service
       ),
     ),
   );
-
-const layerStubVcsDriverRegistry = Layer.effect(
-  VcsDriverRegistry.VcsDriverRegistry,
-  Effect.gen(function* () {
-    const driver = yield* GitVcsDriver.makeVcsDriver;
-    const handleFor = (cwd: string): VcsDriverRegistry.VcsDriverHandle => ({
-      kind: "git",
-      repository: {
-        kind: "git",
-        rootPath: TrimmedNonEmptyString.make(cwd),
-        metadataPath: null,
-        freshness: {
-          observedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
-          source: "live-local",
-          expiresAt: Option.none(),
-        },
-      },
-      driver,
-    });
-    return VcsDriverRegistry.VcsDriverRegistry.of({
-      get: () => Effect.succeed(driver),
-      detect: ({ cwd }) => Effect.succeed(handleFor(cwd)),
-      resolve: ({ cwd }) => Effect.succeed(handleFor(cwd)),
-    });
-  }),
-).pipe(
-  Layer.provide(layerUnusedVcsProcess),
-  Layer.provide(
-    Layer.mergeAll(
-      FileSystem.layerNoop({ realPath: Effect.succeed }),
-      Path.layer,
-      NodeCrypto.layer,
-    ),
-  ),
-);
 
 const remoteStatusDetails = (
   overrides: Partial<GitVcsDriver.GitRemoteStatusDetails> = {},
@@ -218,7 +212,13 @@ const layerStartupDependencies = (options: {
       ),
     ),
   );
-  const layerSettings = ServerSettings.layerTest(options.settings);
+  const layerSettings = ServerSettings.layerTest({
+    ...options.settings,
+    enabledVcsPlugins: {
+      git: true,
+      ...options.settings?.enabledVcsPlugins,
+    },
+  });
   const layerPlatform = Layer.mergeAll(
     NodeServices.layer,
     NodeCrypto.layer,
@@ -229,9 +229,9 @@ const layerStartupDependencies = (options: {
       ),
     ),
   );
-  const layerGit = layerGitVcsDriver(options.git);
+  const layerVcs = layerStubVcsDriverRegistry(options.git);
   const layerWorkflow = GitWorkflowService.layerGitOnly.pipe(
-    Layer.provide(Layer.mergeAll(layerGit, layerStubVcsDriverRegistry, layerPlatform)),
+    Layer.provide(Layer.mergeAll(layerVcs, layerPlatform)),
   );
   const layerWorkspacePaths = Layer.succeed(
     WorkspacePaths.WorkspacePaths,
@@ -309,9 +309,7 @@ const layerStartupDependencies = (options: {
             runForThread: () => Effect.succeed({ status: "no-script" }),
           }),
         ),
-        CheckpointStore.layer.pipe(
-          Layer.provide(Layer.merge(layerStubVcsDriverRegistry, layerUnusedVcsProcess)),
-        ),
+        CheckpointStore.layer.pipe(Layer.provide(Layer.merge(layerVcs, layerUnusedVcsProcess))),
         ProviderTurnStartServiceTestkit.layer,
       ),
     ),
@@ -319,8 +317,9 @@ const layerStartupDependencies = (options: {
       Layer.effect(
         SourceControlProviderRegistry.SourceControlProviderRegistry,
         SourceControlProviderRegistry.makeWithProviders([]),
-      ).pipe(Layer.provide(Layer.merge(layerStubVcsDriverRegistry, TestSourceControlHost.layer()))),
+      ).pipe(Layer.provide(Layer.merge(layerVcs, TestSourceControlHost.layer()))),
     ),
+    Layer.provideMerge(layerVcs),
     Layer.provideMerge(layerSettings),
     Layer.provideMerge(layerConfig),
     Layer.provideMerge(layerDatabase),
@@ -366,7 +365,6 @@ const layerStartupDependencies = (options: {
     layerAuth,
     layerServerEnvironment,
     ServerLifecycleEvents.layer,
-    layerGit,
     layerWorkflow,
     Keybindings.layer.pipe(Layer.provide(layerCoreBase)),
     BackgroundPolicy.layer.pipe(
@@ -640,7 +638,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
     const attempts: string[] = [];
     let slowFails = true;
     let bigScan = Duration.seconds(20);
-    const git = layerGitVcsDriver({
+    const vcs = layerStubVcsDriverRegistry({
       statusDetailsRemote: (cwd: string) =>
         Effect.suspend(() => {
           attempts.push(cwd);
@@ -668,11 +666,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
         }),
     });
     const workflow = GitWorkflowService.layerGitOnly.pipe(
-      Layer.provide([
-        git,
-        layerStubVcsDriverRegistry,
-        FileSystem.layerNoop({ realPath: Effect.succeed }),
-      ]),
+      Layer.provide([vcs, FileSystem.layerNoop({ realPath: Effect.succeed })]),
     );
     const projects = ["/slow", "/fast"].map((workspaceRoot) => ({
       id: ProjectId.make(workspaceRoot),
@@ -686,7 +680,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
       projects,
       { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
       pacing,
-    ).pipe(Effect.provide([git, workflow]));
+    ).pipe(Effect.provide([vcs, workflow]));
     const passAfter = (seconds: number) =>
       Effect.gen(function* () {
         attempts.length = 0;
@@ -712,7 +706,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
       projectsBig,
       { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
       pacing,
-    ).pipe(Effect.provide([git, workflow]));
+    ).pipe(Effect.provide([vcs, workflow]));
     const bigPassAfter = (seconds: number) =>
       Effect.gen(function* () {
         attempts.length = 0;
@@ -734,7 +728,7 @@ it.effect("automatic pull backs off a project folder that is gone or not a repos
   Effect.gen(function* () {
     const attempts: string[] = [];
     // What the Git driver returns when the project folder was deleted: a success, not a failure.
-    const git = layerGitVcsDriver({
+    const vcs = layerStubVcsDriverRegistry({
       statusDetailsRemote: (cwd: string) =>
         Effect.sync(() => {
           attempts.push(cwd);
@@ -750,11 +744,7 @@ it.effect("automatic pull backs off a project folder that is gone or not a repos
         }),
     });
     const workflow = GitWorkflowService.layerGitOnly.pipe(
-      Layer.provide([
-        git,
-        layerStubVcsDriverRegistry,
-        FileSystem.layerNoop({ realPath: Effect.succeed }),
-      ]),
+      Layer.provide([vcs, FileSystem.layerNoop({ realPath: Effect.succeed })]),
     );
     const pacing: ServerRuntimeStartup.AutoPullPacing = {
       interval: Duration.seconds(30),
@@ -764,7 +754,7 @@ it.effect("automatic pull backs off a project folder that is gone or not a repos
       [{ id: ProjectId.make("/gone"), workspaceRoot: "/gone" }],
       { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
       pacing,
-    ).pipe(Effect.provide([git, workflow]));
+    ).pipe(Effect.provide([vcs, workflow]));
 
     yield* pass;
     for (let i = 0; i < 5; i++) {
@@ -787,7 +777,7 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         aheadCount: cwd === "/ahead" ? 1 : 0,
         behindCount: cwd === "/current" ? 0 : 1,
       });
-    const git = layerGitVcsDriver({
+    const vcs = layerStubVcsDriverRegistry({
       statusDetailsRemote: (cwd: string) =>
         Effect.gen(function* () {
           // Ahead/behind must come from the fetch this pass waits for, not old references.
@@ -814,11 +804,7 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         }),
     });
     const workflow = GitWorkflowService.layerGitOnly.pipe(
-      Layer.provide([
-        git,
-        layerStubVcsDriverRegistry,
-        FileSystem.layerNoop({ realPath: Effect.succeed }),
-      ]),
+      Layer.provide([vcs, FileSystem.layerNoop({ realPath: Effect.succeed })]),
     );
     const project = (workspaceRoot: string) => ({
       id: ProjectId.make(workspaceRoot),
@@ -853,7 +839,7 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         "/switched": true,
         "/disabled": false,
       }),
-    ).pipe(Effect.provide([git, workflow]));
+    ).pipe(Effect.provide([vcs, workflow]));
 
     assert.deepStrictEqual(pulled, ["/clean"]);
     // Roots are checked concurrently, so the read order is not fixed.
@@ -863,7 +849,7 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
     yield* ServerRuntimeStartup.autoPullProjects(
       [project("/inherited"), project("/opted-out"), project("/dirty")],
       { ...overrides({ "/opted-out": false }), defaultAutoPull: true },
-    ).pipe(Effect.provide([git, workflow]));
+    ).pipe(Effect.provide([vcs, workflow]));
     assert.deepStrictEqual(pulled, ["/inherited"]);
   }),
 );

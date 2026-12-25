@@ -4,6 +4,7 @@ import type {
   VcsStatusResult,
 } from "@t3tools/contracts/git";
 import { type ChangeRequestTerminology, sourceControlClients } from "../sourceControlClients.ts";
+import { vcsCapabilitiesForStatus, vcsTerminologyForCapabilities } from "../vcsPlugins.ts";
 import { mSource, msg, select, part } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -58,17 +59,26 @@ export function buildMenuItems(
   resolve: M = mSource,
 ): GitActionMenuItem[] {
   if (!gitStatus) return [];
+  const capabilities = vcsCapabilitiesForStatus(gitStatus);
+  const terms = vcsTerminologyForCapabilities(capabilities);
   const terminology = changeRequestTerminologyFor(gitStatus);
 
   const hasBranch = gitStatus.refName !== null;
   const hasChanges = gitStatus.hasWorkingTreeChanges;
-  const hasOpenPr = gitStatus.pr?.state === "open";
+  const hasOpenPr = capabilities.supportsChangeRequests && gitStatus.pr?.state === "open";
   const isBehind = gitStatus.behindCount > 0;
-  const canCommit = !isBusy && hasChanges;
+  const canCommit = !isBusy && capabilities.supportsCommit && hasChanges;
   const canPush =
-    !isBusy && hasBranch && !hasChanges && !isBehind && gitStatus.aheadCount > 0 && hasOriginRemote;
+    !isBusy &&
+    capabilities.supportsPush &&
+    hasBranch &&
+    !hasChanges &&
+    !isBehind &&
+    gitStatus.aheadCount > 0 &&
+    hasOriginRemote;
   const canCreatePr =
     !isBusy &&
+    capabilities.supportsChangeRequests &&
     hasBranch &&
     !hasOpenPr &&
     (gitStatus.aheadOfDefaultCount ?? gitStatus.aheadCount) > 0 &&
@@ -76,40 +86,49 @@ export function buildMenuItems(
     hasOriginRemote;
   const canOpenPr = !isBusy && hasOpenPr;
 
-  return [
-    {
+  const items: Array<GitActionMenuItem> = [];
+  if (capabilities.supportsCommit) {
+    items.push({
       id: "commit",
       label: resolve(msg({ context: "verb, git action" })`Commit`),
       disabled: !canCommit,
       icon: "commit",
       kind: "open_dialog",
       dialogAction: "commit",
-    },
-    {
+    });
+  }
+  if (capabilities.supportsPush) {
+    items.push({
       id: "push",
-      label: resolve(msg({ context: "verb, git action" })`Push`),
+      label:
+        terms.push === "Push" ? resolve(msg({ context: "verb, git action" })`Push`) : terms.push,
       disabled: !canPush,
       icon: "push",
       kind: "open_dialog",
       dialogAction: "push",
-    },
-    hasOpenPr
-      ? {
-          id: "pr",
-          label: resolve(msg`View ${{ shortLabel: terminology.shortLabel }}`),
-          disabled: !canOpenPr,
-          icon: "pr",
-          kind: "open_pr",
-        }
-      : {
-          id: "pr",
-          label: resolve(msg`Create ${{ shortLabel: terminology.shortLabel }}`),
-          disabled: !canCreatePr,
-          icon: "pr",
-          kind: "open_dialog",
-          dialogAction: "create_pr",
-        },
-  ];
+    });
+  }
+  if (capabilities.supportsChangeRequests) {
+    items.push(
+      hasOpenPr
+        ? {
+            id: "pr",
+            label: resolve(msg`View ${{ shortLabel: terminology.shortLabel }}`),
+            disabled: !canOpenPr,
+            icon: "pr",
+            kind: "open_pr",
+          }
+        : {
+            id: "pr",
+            label: resolve(msg`Create ${{ shortLabel: terminology.shortLabel }}`),
+            disabled: !canCreatePr,
+            icon: "pr",
+            kind: "open_dialog",
+            dialogAction: "create_pr",
+          },
+    );
+  }
+  return items;
 }
 
 export function resolveQuickAction(
@@ -137,9 +156,16 @@ export function resolveQuickAction(
     };
   }
 
+  const capabilities = vcsCapabilitiesForStatus(gitStatus);
+  const terms = vcsTerminologyForCapabilities(capabilities);
+  const pullLabel =
+    terms.pull === "Pull" ? resolve(msg({ context: "verb, git action" })`Pull`) : terms.pull;
+  const pushLabel =
+    terms.push === "Push" ? resolve(msg({ context: "verb, git action" })`Push`) : terms.push;
+  const supportsChangeRequests = capabilities.supportsChangeRequests;
   const hasBranch = gitStatus.refName !== null;
   const hasChanges = gitStatus.hasWorkingTreeChanges;
-  const hasOpenPr = gitStatus.pr?.state === "open";
+  const hasOpenPr = supportsChangeRequests && gitStatus.pr?.state === "open";
   const isAhead = gitStatus.aheadCount > 0;
   const hasDefaultBranchDelta = (gitStatus.aheadOfDefaultCount ?? gitStatus.aheadCount) > 0;
   const isBehind = gitStatus.behindCount > 0;
@@ -151,22 +177,32 @@ export function resolveQuickAction(
       label: resolve(msg({ context: "verb, git action" })`Commit`),
       disabled: true,
       kind: "show_hint",
-      hint: resolve(
-        msg`${select(
-          { kind: changeRequestKind(terminology) },
-          {
-            pr: "Create and checkout a branch before pushing or opening a PR.",
-            mr: "Create and checkout a branch before pushing or opening an MR.",
-            generic: "Create and checkout a branch before pushing or opening a change request.",
-            other: part`Create and checkout a branch before pushing or opening ${{ changeRequest: terminology.shortLabelWithArticle }}.`,
-          },
-        )}`,
-      ),
+      hint: supportsChangeRequests
+        ? resolve(
+            msg`${select(
+              { kind: changeRequestKind(terminology) },
+              {
+                pr: "Create and checkout a branch before pushing or opening a PR.",
+                mr: "Create and checkout a branch before pushing or opening an MR.",
+                generic: "Create and checkout a branch before pushing or opening a change request.",
+                other: part`Create and checkout a branch before pushing or opening ${{ changeRequest: terminology.shortLabelWithArticle }}.`,
+              },
+            )}`,
+          )
+        : resolve(msg("Create and checkout a branch before pushing changes.")),
     };
   }
 
   if (hasChanges) {
-    if (isBehind || !hasOriginRemote) {
+    if (!capabilities.supportsCommit) {
+      return {
+        label: resolve(msg({ context: "verb, git action" })`Commit`),
+        disabled: true,
+        kind: "show_hint",
+        hint: resolve(msg("Commits are not supported by this version control plugin.")),
+      };
+    }
+    if (isBehind || !hasOriginRemote || !capabilities.supportsPush) {
       return {
         label: resolve(msg({ context: "verb, git action" })`Commit`),
         disabled: false,
@@ -174,7 +210,7 @@ export function resolveQuickAction(
         action: "commit",
       };
     }
-    if (hasOpenPr || isDefaultBranch) {
+    if (hasOpenPr || isDefaultBranch || !supportsChangeRequests) {
       return {
         label: resolve(msg("Commit & push")),
         disabled: false,
@@ -191,23 +227,33 @@ export function resolveQuickAction(
   }
 
   const noRemotePushAction = (): GitQuickAction => ({
-    label: resolve(msg({ context: "verb, git action" })`Push`),
+    label: pushLabel,
     disabled: true,
     kind: "show_hint",
-    hint: resolve(
-      msg`${select(
-        { kind: changeRequestKind(terminology) },
-        {
-          pr: 'Add an "origin" remote before pushing or creating a PR.',
-          mr: 'Add an "origin" remote before pushing or creating an MR.',
-          generic: 'Add an "origin" remote before pushing or creating a change request.',
-          other: part`Add an "origin" remote before pushing or creating ${{ changeRequest: terminology.shortLabelWithArticle }}.`,
-        },
-      )}`,
-    ),
+    hint: supportsChangeRequests
+      ? resolve(
+          msg`${select(
+            { kind: changeRequestKind(terminology) },
+            {
+              pr: 'Add an "origin" remote before pushing or creating a PR.',
+              mr: 'Add an "origin" remote before pushing or creating an MR.',
+              generic: 'Add an "origin" remote before pushing or creating a change request.',
+              other: part`Add an "origin" remote before pushing or creating ${{ changeRequest: terminology.shortLabelWithArticle }}.`,
+            },
+          )}`,
+        )
+      : resolve(msg("Configure a remote before pushing changes.")),
   });
 
   if (!gitStatus.hasUpstream) {
+    if (!capabilities.supportsPush) {
+      return {
+        label: resolve(msg({ context: "verb, git action" })`Commit`),
+        disabled: true,
+        kind: "show_hint",
+        hint: resolve(msg("Branch is up to date. No action needed.")),
+      };
+    }
     if (!hasOriginRemote) {
       if (hasOpenPr && !isAhead) {
         return {
@@ -227,15 +273,15 @@ export function resolveQuickAction(
         };
       }
       return {
-        label: resolve(msg({ context: "verb, git action" })`Push`),
+        label: pushLabel,
         disabled: true,
         kind: "show_hint",
         hint: resolve(msg("No local commits to push.")),
       };
     }
-    if (hasOpenPr || isDefaultBranch) {
+    if (hasOpenPr || isDefaultBranch || !supportsChangeRequests) {
       return {
-        label: resolve(msg({ context: "verb, git action" })`Push`),
+        label: pushLabel,
         disabled: false,
         kind: "run_action",
         action: "push",
@@ -258,21 +304,21 @@ export function resolveQuickAction(
     };
   }
 
-  if (isBehind) {
+  if (isBehind && capabilities.supportsPull) {
     return {
-      label: resolve(msg({ context: "verb, git action" })`Pull`),
+      label: pullLabel,
       disabled: false,
       kind: "run_pull",
     };
   }
 
-  if (isAhead) {
+  if (isAhead && capabilities.supportsPush) {
     if (!hasOriginRemote) {
       return noRemotePushAction();
     }
-    if (hasOpenPr || isDefaultBranch) {
+    if (hasOpenPr || isDefaultBranch || !supportsChangeRequests) {
       return {
-        label: resolve(msg({ context: "verb, git action" })`Push`),
+        label: pushLabel,
         disabled: false,
         kind: "run_action",
         action: "push",
@@ -294,7 +340,7 @@ export function resolveQuickAction(
     };
   }
 
-  if (hasDefaultBranchDelta && !isDefaultBranch) {
+  if (supportsChangeRequests && hasDefaultBranchDelta && !isDefaultBranch) {
     if (!hasOriginRemote) {
       return noRemotePushAction();
     }

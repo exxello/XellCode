@@ -85,6 +85,13 @@ export const HostSystemProbes = Context.Reference<{
   }),
 });
 
+export const ActiveRunCounter = Context.Reference<Effect.Effect<number>>(
+  "t3/resourceTelemetry/HostResources/ActiveRunCounter",
+  {
+    defaultValue: () => Effect.succeed(0),
+  },
+);
+
 // Linux CPU list syntax, as in Cpus_allowed_list: "0-3,8,10-11".
 function parseCpuList(list: string): ReadonlySet<number> | null {
   const cpus = new Set<number>();
@@ -1415,7 +1422,17 @@ const make = Effect.fn("makeHostResources")(function* () {
   const readPressure = Stream.runHead(pressure).pipe(
     Effect.map((latest) => (latest._tag === "Some" ? latest.value : CALM_HOST_PRESSURE)),
   );
-  return HostResources.of({ read: Cache.get(cache, "host"), pressure, readPressure });
+  const activeRunCounter = yield* ActiveRunCounter;
+  const read = Effect.all(
+    [Cache.get(cache, "host"), activeRunCounter.pipe(Effect.orElseSucceed(() => 0))],
+    { concurrency: "unbounded" },
+  ).pipe(
+    Effect.map(([snapshot, activeRuns]) => ({
+      ...snapshot,
+      activeRuns: Math.max(0, Math.floor(activeRuns)),
+    })),
+  );
+  return HostResources.of({ read, pressure, readPressure });
 });
 
 export const layer = Layer.effect(HostResources, make());

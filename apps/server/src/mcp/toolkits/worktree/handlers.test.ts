@@ -15,6 +15,7 @@ import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestratio
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { WorktreeMcpHandoffResult } from "@t3tools/contracts/worktreeMcp";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -33,7 +34,6 @@ import * as ManagedPolicy from "../../../policy/ManagedPolicy.ts";
 import * as ProjectSetupScriptRunner from "../../../project/ProjectSetupScriptRunner.ts";
 import * as DesktopTelemetryReceiver from "../../../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
-import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../../../vcs/VcsStatusBroadcaster.ts";
 import * as LayoutCommandApprovals from "../../../workspace/LayoutCommandApprovals.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
@@ -119,6 +119,7 @@ const handoffFrom = <A, E>(
       serverVersion: "0.0.0",
       capabilities: { repositoryIdentity: false },
     },
+    settings: { enabledVcsPlugins: { git: true } },
     ...(policyDocument === undefined ? {} : { managedPolicy: policyDocument }),
   });
   const layerApprovals = Layer.effect(
@@ -143,7 +144,9 @@ const handoffFrom = <A, E>(
   );
   const layerWithSetupRecorder = Layer.mergeAll(
     layerTaskFolders,
-    ...(managedPolicy === undefined ? [] : [ServerSettings.layerTest({}, managedPolicy)]),
+    ...(managedPolicy === undefined
+      ? []
+      : [ServerSettings.layerTest({ enabledVcsPlugins: { git: true } }, managedPolicy)]),
     Layer.effect(
       ProjectSetupScriptRunner.ProjectSetupScriptRunner,
       Effect.map(ProjectSetupScriptRunner.ProjectSetupScriptRunner, (real) =>

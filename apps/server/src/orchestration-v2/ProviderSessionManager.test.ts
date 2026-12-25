@@ -3704,7 +3704,7 @@ it.effect("ProviderSessionManagerV2 sends the feedback mode with every turn it s
       yield* runtime.startTurn({ ...turn, message });
       yield* runtime.resumeTurn!({ ...turn, messageId });
       yield* runtime.compactThread!({ ...turn, message });
-      assert.deepEqual(feedbackModes, ["auto", "auto", "auto"]);
+      assert.deepEqual(feedbackModes, ["off", "off", "off"]);
     }).pipe(
       Effect.provide(
         layerTest({

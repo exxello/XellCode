@@ -37,14 +37,15 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { makeVcsManagerAdapter } from "../git/vcsManagerAdapter.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
-import { PATCH_RENDER_PREFIX_ARGS } from "../vcs/GitVcsDriverCore.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import { ownPullRequestRepositories, pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 import { reviewGuideInputFromPullRequest } from "./pullRequestReviewGuideInput.ts";
 import { normalizeReviewGuide, parseReviewGuideChange } from "./pullRequestReviewGuideNormalize.ts";
 
+const PATCH_RENDER_PREFIX_ARGS = ["--src-prefix=a/", "--dst-prefix=b/"] as const;
 const COMMIT_HASH_PATTERN = /^[0-9a-f]{7,64}$/;
 
 /** Follows first parents from `baseTip` past every commit in `revList`, the ones containing the head. */
@@ -89,7 +90,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const textGeneration = yield* TextGeneration.TextGeneration;
-  const git = yield* GitVcsDriver.GitVcsDriver;
+  const git = makeVcsManagerAdapter(yield* VcsDriverRegistry.VcsDriverRegistry);
   const fileSystem = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;

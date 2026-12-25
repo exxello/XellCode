@@ -355,9 +355,7 @@ import * as SourceControlRepositoryService from "./sourceControl/SourceControlRe
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
-import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
-import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
@@ -2332,6 +2330,7 @@ export const layerServerConfigWsRpc = (options: {
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       const config = yield* ServerConfig.ServerConfig;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const vcsDriverRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
       const hostEnvironment = yield* HostProcess.Environment;
       const analytics = yield* AnalyticsService.AnalyticsService;
       // Relay tracing has additional OTel switches that the client cannot read.
@@ -2548,6 +2547,15 @@ export const layerServerConfigWsRpc = (options: {
             const settings = yield* providerInstanceMutation === undefined
               ? serverSettings.updateSettings(nextPatch)
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+            if (nextPatch.vcsPluginModules !== undefined) {
+              yield* vcsDriverRegistry.reloadExternalPlugins;
+            } else if (
+              nextPatch.enabledVcsPlugins !== undefined ||
+              nextPatch.defaultVcsPlugin !== undefined ||
+              nextPatch.projectSettingsOverrides !== undefined
+            ) {
+              yield* vcsDriverRegistry.invalidateCache;
+            }
             const redacted = ServerSettings.redactServerSettingsForClient(settings, settingsClient);
             return sparseResult === true &&
               settingsDefaultsDigest === SERVER_SETTINGS_DEFAULTS_DIGEST
@@ -5318,7 +5326,12 @@ export const layer = Layer.unwrap(
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
+    const vcsDriverRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
     const sql = yield* SqlClient.SqlClient;
+    const sharedVcsDriverRegistryLayer = Layer.succeed(
+      VcsDriverRegistry.VcsDriverRegistry,
+      vcsDriverRegistry,
+    );
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
         Effect.provide(
@@ -5368,17 +5381,16 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
+              Layer.provide(sharedVcsDriverRegistryLayer),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(
                     SourceControlProviderRegistry.layer.pipe(
                       Layer.provide(SourceControlBuiltInDrivers.layer),
-                      Layer.provideMerge(GitVcsDriver.layer),
-                      Layer.provide(
-                        VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer)),
-                      ),
+                      Layer.provide(sharedVcsDriverRegistryLayer),
                     ),
                   ),
+                  Layer.provide(sharedVcsDriverRegistryLayer),
                 ),
               ),
             ),

@@ -15,9 +15,15 @@ import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+
 import * as ServerConfig from "../config.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import {
+  layerGitVcsDriver,
+  makeVcsDriverRegistryFromGitDriver,
+} from "../vcs/testing/gitPluginTestLayer.ts";
 import type * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "./SourceControlRepositoryService.ts";
@@ -63,7 +69,7 @@ function layer(input: {
   readonly fileSystem?: FileSystem.FileSystem;
 }) {
   const provider = input.provider ?? makeProvider();
-  const baseGitLayer = GitVcsDriver.layer.pipe(
+  const baseGitLayer = layerGitVcsDriver.pipe(
     Layer.provide(VcsProcess.layer),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
@@ -82,22 +88,24 @@ function layer(input: {
     ),
     Layer.provide(
       Layer.effect(
-        GitVcsDriver.GitVcsDriver,
+        VcsDriverRegistry.VcsDriverRegistry,
         Effect.map(GitVcsDriver.GitVcsDriver, (base) =>
-          GitVcsDriver.GitVcsDriver.of({
-            ...base,
-            execute: () => Effect.succeed(processOutput()),
-            invalidateRefs: () => Effect.void,
-            ensureRemote: () => Effect.succeed("origin"),
-            pushCurrentBranch: () =>
-              Effect.succeed({
-                status: "pushed" as const,
-                branch: "feature/remote-v1",
-                upstreamBranch: "origin/feature/remote-v1",
-                setUpstream: true,
-              }),
-            ...input.git,
-          }),
+          makeVcsDriverRegistryFromGitDriver(
+            GitVcsDriver.GitVcsDriver.of({
+              ...base,
+              execute: () => Effect.succeed(processOutput()),
+              invalidateRefs: () => Effect.void,
+              ensureRemote: () => Effect.succeed("origin"),
+              pushCurrentBranch: () =>
+                Effect.succeed({
+                  status: "pushed" as const,
+                  branch: "feature/remote-v1",
+                  upstreamBranch: "origin/feature/remote-v1",
+                  setUpstream: true,
+                }),
+              ...input.git,
+            }),
+          ),
         ),
       ).pipe(Layer.provide(baseGitLayer)),
     ),

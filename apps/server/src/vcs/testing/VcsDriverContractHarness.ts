@@ -9,7 +9,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
 import type { VcsDriverKind } from "@t3tools/contracts/vcs";
-import * as VcsDriver from "../VcsDriver.ts";
+import * as VcsDriver from "@t3tools/vcs-core/server/VcsDriver";
 
 function normalizePathForComparison(value: string): string {
   return value.replaceAll("\\", "/");

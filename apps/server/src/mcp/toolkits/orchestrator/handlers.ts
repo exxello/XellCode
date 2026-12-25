@@ -317,6 +317,13 @@ const handlers = {
       return { environmentId, ...result };
     }),
   ),
+  t3_cluster_load: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      return yield* service.clusterLoad(scope, input);
+    }),
+  ),
   t3_thread_interrupt: McpToolAccess.writesThreads(
     (input) => [input.threadId],
     (input) =>

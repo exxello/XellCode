@@ -23,8 +23,11 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
+import { makeGitVcsDriverInstance } from "@t3tools/vcs-git/server/plugin";
+import { gitVcsDefinition } from "@t3tools/vcs-git/shared/definition";
+
 import * as ServerSettings from "../serverSettings.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as ServerVcsHost from "../vcs/ServerVcsHost.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as LayoutCommandApprovals from "../workspace/LayoutCommandApprovals.ts";
@@ -109,9 +112,12 @@ describe("assertCheckoutIdle", () => {
     const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
       prefix: "t3-shared-guard-",
     }).pipe(Layer.provide(layerPlatform));
-    const layerServerSettings = ServerSettings.layerTest();
-    const layerVcsDriver = GitVcsDriver.layer.pipe(
+    const layerServerSettings = ServerSettings.layerTest({
+      enabledVcsPlugins: { git: true },
+    });
+    const layerVcsHost = ServerVcsHost.layer.pipe(
       Layer.provideMerge(VcsProcess.layer),
+      Layer.provideMerge(layerServerSettings),
       Layer.provideMerge(layerServerConfig),
       Layer.provideMerge(layerPlatform),
     );
@@ -126,7 +132,13 @@ describe("assertCheckoutIdle", () => {
     const layerVcsRegistry = Layer.effect(
       VcsDriverRegistry.VcsDriverRegistry,
       Effect.gen(function* () {
-        const driver = yield* GitVcsDriver.makeVcsDriver;
+        const driver = yield* makeGitVcsDriverInstance();
+        const pluginInfo: VcsDriverRegistry.RegisteredVcsPluginInfo = {
+          kind: "git",
+          definition: gitVcsDefinition,
+          source: "builtin",
+          enabled: true,
+        };
         const detect: VcsDriverRegistry.VcsDriverRegistry["Service"]["detect"] = ({ cwd }) => {
           const rootPath = resolveRoot(cwd);
           if (rootPath === null) return Effect.succeed(null);
@@ -169,12 +181,18 @@ describe("assertCheckoutIdle", () => {
                   }),
               ),
             ),
+          isEnabled: (kind) => Effect.succeed(kind === "git"),
+          listPlugins: () => Effect.succeed([pluginInfo]),
+          metadataDirNames: Effect.succeed([".git"]),
+          resolveDefaultProvisioningKind: () => Effect.succeed("git"),
+          reloadExternalPlugins: Effect.void,
+          invalidateCache: Effect.void,
         });
       }),
-    ).pipe(Layer.provide(layerVcsDriver));
+    ).pipe(Layer.provide(layerVcsHost));
     const layerGitWorkflow = GitWorkflowService.layerGitOnly.pipe(
       Layer.provide(layerVcsRegistry),
-      Layer.provideMerge(layerVcsDriver),
+      Layer.provideMerge(layerVcsHost),
     );
     const layerWorkspacePaths = Layer.succeed(WorkspacePaths.WorkspacePaths, {
       normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot.replace(/\/$/, "")),
@@ -362,7 +380,7 @@ describe("assertCheckoutIdle", () => {
       layerProjects,
       layerThreadManagement,
       layerTaskFolders,
-    );
+    ).pipe(Layer.provideMerge(layerVcsRegistry));
     return seed.pipe(Layer.provideMerge(services));
   };
 

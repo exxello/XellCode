@@ -127,7 +127,7 @@ export const HostDiskSnapshot = Schema.Struct({
   label: Schema.optionalKey(TrimmedNonEmptyString),
   freeBytes: NonNegativeInt,
   totalBytes: NonNegativeInt,
-  /** True when T3 Code keeps its data or worktrees on this volume. */
+  /** True when XellCode keeps its data or worktrees on this volume. */
   isT3Storage: Schema.optionalKey(Schema.Boolean),
   /** A Windows drive mounted in WSL can also hold the distro's virtual disk. */
   isWslDrive: Schema.optionalKey(Schema.Boolean),
@@ -145,6 +145,8 @@ export const HostResourcesSnapshot = Schema.Struct({
   diskTotalBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** Mounted local storage volumes on the host; absent from older servers or when unreadable. */
   disks: Schema.optionalKey(Schema.Array(HostDiskSnapshot)),
+  /** Active orchestration runs currently executing or queued on this server; absent from older servers. */
+  activeRuns: Schema.optionalKey(NonNegativeInt),
 });
 export type HostResourcesSnapshot = typeof HostResourcesSnapshot.Type;
 

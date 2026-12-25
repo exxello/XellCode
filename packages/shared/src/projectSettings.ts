@@ -162,6 +162,14 @@ function resolveProjectOverrides(
       sources[key] = "project";
       continue;
     }
+    if (key === "enabledVcsPlugins") {
+      effective[key] = {
+        ...settings.enabledVcsPlugins,
+        ...overrides.enabledVcsPlugins,
+      };
+      sources[key] = "project";
+      continue;
+    }
     if (
       (key === "textGenerationModelSelection" ||
         key === "sourceControlWriterModelSelection" ||

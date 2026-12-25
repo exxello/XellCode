@@ -1091,17 +1091,26 @@ private final class BrandTitleView: UIView {
     mark.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
       mark.heightAnchor.constraint(equalToConstant: 15),
-      mark.widthAnchor.constraint(equalToConstant: 15 * 94.3941 / 56.96),
+      mark.widthAnchor.constraint(equalToConstant: 15 * 47 / 56),
     ])
 
-    let suffix = UILabel()
-    suffix.attributedText = NSAttributedString(
-      string: "Code",
+    let brandText = NSMutableAttributedString(
+      string: "Xell",
       attributes: [
-        .font: UIFont.systemFont(ofSize: 21, weight: .medium),
-        .foregroundColor: UIColor.secondaryLabel,
+        .font: UIFont.systemFont(ofSize: 21, weight: .semibold),
+        .foregroundColor: UIColor.label,
         .kern: -0.5,
       ])
+    brandText.append(
+      NSAttributedString(
+        string: "Code",
+        attributes: [
+          .font: UIFont.systemFont(ofSize: 21, weight: .medium),
+          .foregroundColor: UIColor.secondaryLabel,
+          .kern: -0.5,
+        ]))
+    let suffix = UILabel()
+    suffix.attributedText = brandText
     suffix.setContentHuggingPriority(.required, for: .horizontal)
     suffix.setContentCompressionResistancePriority(.required, for: .horizontal)
 

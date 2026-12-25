@@ -17,7 +17,7 @@ import { describe, expect } from "vite-plus/test";
 import * as Base64Url from "effect/encoding/Base64Url";
 import { parseTurnDiffFilesFromNumstat } from "./Diffs.ts";
 import * as CheckpointStore from "./CheckpointStore.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import { layerVcsDriverRegistryWithGit } from "../vcs/testing/gitPluginTestLayer.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as ServerConfig from "../config.ts";
 
@@ -31,7 +31,7 @@ const layerServerConfig = ServerConfig.ServerConfig.layerTest(process.cwd(), {
 const layerVcsProcessTest = VcsProcess.layer.pipe(
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
-const layerVcsDriverTest = VcsDriverRegistry.layer.pipe(Layer.provide(layerVcsProcessTest));
+const layerVcsDriverTest = layerVcsDriverRegistryWithGit().pipe(Layer.provide(layerVcsProcessTest));
 const layerCheckpointStoreTest = CheckpointStore.layer.pipe(
   Layer.provideMerge(layerVcsDriverTest),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

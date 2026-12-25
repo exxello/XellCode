@@ -3,7 +3,6 @@ import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Layer from "effect/Layer";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
@@ -82,7 +81,7 @@ export const layerEventInfrastructure = Layer.mergeAll(
 );
 
 const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
-  Layer.provide(Layer.mergeAll(ProjectStore.layer, TaskFolderStore.layer, GitVcsDriver.layer)),
+  Layer.provide(Layer.mergeAll(ProjectStore.layer, TaskFolderStore.layer)),
 );
 
 const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
@@ -131,14 +130,7 @@ export const layerProjectService = ProjectService.layer.pipe(
 );
 
 const layerProviderEventIngestorProvided = ProviderEventIngestor.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      layerEventSink,
-      IdAllocator.layer,
-      ThreadCommandExecutor.layer,
-      GitVcsDriver.layer,
-    ),
-  ),
+  Layer.provide(Layer.mergeAll(layerEventSink, IdAllocator.layer, ThreadCommandExecutor.layer)),
 );
 
 const layerCheckpointServiceProvided = CheckpointService.layer.pipe(

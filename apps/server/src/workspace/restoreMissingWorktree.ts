@@ -15,7 +15,7 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
-import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import type { VcsCreateWorktreeOptions } from "@t3tools/vcs-core/server/VcsDriver";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -261,7 +261,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
 
   const addCheckout = Effect.fn("restoreMissingWorktree.addCheckout")(function* (
     input: { readonly cwd: string; readonly worktreePath: string; readonly branch: string },
-    createWorktreeOptions: GitVcsDriver.CreateWorktreeOptions,
+    createWorktreeOptions: VcsCreateWorktreeOptions,
   ) {
     const { cwd, worktreePath, branch } = input;
     yield* gitWorkflow.pruneWorktrees({ cwd, path: worktreePath, branch });

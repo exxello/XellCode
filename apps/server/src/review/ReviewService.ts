@@ -17,7 +17,6 @@ import type {
 import { VcsRepositoryDetectionError, VcsUnsupportedOperationError } from "@t3tools/contracts/vcs";
 
 import * as ServerConfig from "../config.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 
@@ -48,7 +47,6 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
-  const git = yield* GitVcsDriver.GitVcsDriver;
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
 
   const canonicalizePath = (value: string) => {
@@ -99,14 +97,14 @@ export const make = Effect.gen(function* () {
 
     const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
     if (!handle) return { commits: [], truncated: false };
-    if (handle.kind !== "git") {
+    if (!handle.driver.capabilities.supportsDiff || !handle.driver.getReviewBranchCommits) {
       return yield* new VcsUnsupportedOperationError({
         operation: "ReviewService.getBranchCommits",
         kind: handle.kind,
-        detail: "Review commit lists require a Git repository.",
+        detail: `${handle.driver.definition.label} does not support review commit lists.`,
       });
     }
-    return yield* git.getReviewBranchCommits(input);
+    return yield* handle.driver.getReviewBranchCommits(input);
   });
 
   const getDiffPreview: ReviewService["Service"]["getDiffPreview"] = Effect.fn(
@@ -115,7 +113,11 @@ export const make = Effect.gen(function* () {
     yield* assertWorkspaceBoundCwd("ReviewService.getDiffPreview", input.cwd);
 
     const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
-    if (!handle) {
+    if (
+      !handle ||
+      !handle.driver.capabilities.supportsDiff ||
+      !handle.driver.getReviewDiffPreview
+    ) {
       return {
         cwd: input.cwd,
         generatedAt: yield* DateTime.now,
@@ -123,7 +125,7 @@ export const make = Effect.gen(function* () {
       };
     }
 
-    return yield* git.getReviewDiffPreview(input);
+    return yield* handle.driver.getReviewDiffPreview(input);
   });
 
   const getDiffFileContents: ReviewService["Service"]["getDiffFileContents"] = Effect.fn(
@@ -132,15 +134,21 @@ export const make = Effect.gen(function* () {
     yield* assertWorkspaceBoundCwd("ReviewService.getDiffFileContents", input.cwd);
 
     const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
-    if (handle?.kind !== "git") {
+    if (
+      !handle ||
+      !handle.driver.capabilities.supportsDiff ||
+      !handle.driver.getReviewDiffFileContents
+    ) {
       return yield* new VcsUnsupportedOperationError({
         operation: "ReviewService.getDiffFileContents",
         kind: handle?.kind ?? "unknown",
-        detail: "Unchanged diff expansion currently requires a Git repository.",
+        detail: handle
+          ? `${handle.driver.definition.label} does not support unchanged diff expansion.`
+          : "Unchanged diff expansion requires an enabled VCS repository.",
       });
     }
 
-    return yield* git.getReviewDiffFileContents(input);
+    return yield* handle.driver.getReviewDiffFileContents(input);
   });
 
   return ReviewService.of({

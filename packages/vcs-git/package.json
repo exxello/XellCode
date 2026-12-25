@@ -1,0 +1,34 @@
+{
+  "name": "@t3tools/vcs-git",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./shared/definition": "./src/shared/definition.ts",
+    "./server/plugin": "./src/server/plugin.ts",
+    "./server/CheckoutCloner": "./src/server/CheckoutCloner.ts",
+    "./server/gitProcessEnv": "./src/server/gitProcessEnv.ts",
+    "./server/gitRefs": "./src/server/gitRefs.ts",
+    "./server/GitVcsDriver": "./src/server/GitVcsDriver.ts",
+    "./server/GitVcsDriverCore": "./src/server/GitVcsDriverCore.ts",
+    "./server/worktreeCheckoutCache": "./src/server/worktreeCheckoutCache.ts",
+    "./server/worktreeRemoval": "./src/server/worktreeRemoval.ts",
+    "./server/removeEmptyDirectory": "./src/server/removeEmptyDirectory.ts",
+    "./server/checkpointCaptureIndex": "./src/server/checkpointCaptureIndex.ts"
+  },
+  "scripts": {
+    "test": "vp test run --config ../../vite.config.ts --dir ."
+  },
+  "dependencies": {
+    "@t3tools/contracts": "workspace:*",
+    "@t3tools/shared": "workspace:*",
+    "@t3tools/source-control-core": "workspace:*",
+    "@t3tools/source-control-definitions": "workspace:*",
+    "@t3tools/vcs-core": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

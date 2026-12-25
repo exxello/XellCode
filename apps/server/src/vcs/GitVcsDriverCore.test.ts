@@ -47,23 +47,30 @@ import {
   type ReviewDiffPreviewResult,
 } from "@t3tools/contracts/review";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
-import * as ServerConfig from "../config.ts";
 import {
   defaultCheckoutWorkers,
   isNonRepositoryGitStderr,
   makeGitVcsDriverCore,
-} from "./GitVcsDriverCore.ts";
-import * as GitVcsDriver from "./GitVcsDriver.ts";
-import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
-import { removeWorktreeContents } from "./worktreeContentsWorker.ts";
+} from "@t3tools/vcs-git/server/GitVcsDriverCore";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+import { VcsAutomaticFetchInterval } from "@t3tools/vcs-core/server/VcsHost";
+import { removeWorktreeContents } from "@t3tools/vcs-core/server/worktreeContentsWorker";
+import * as ServerConfig from "../config.ts";
+import * as ServerVcsHost from "./ServerVcsHost.ts";
+import * as VcsProcess from "./VcsProcess.ts";
 
 const encodeGitCommandError = Schema.encodeEffect(Schema.fromJsonString(GitCommandError));
 const decodeVcsRef = Schema.decodeUnknownSync(VcsRef);
 const decodeVcsListRefsResult = Schema.decodeUnknownSync(VcsListRefsResult);
 
-const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
-  prefix: "t3-git-vcs-driver-test-",
-});
+const layerServerConfig = ServerVcsHost.layer.pipe(
+  Layer.provide(VcsProcess.layer),
+  Layer.provideMerge(
+    ServerConfig.layerTest(process.cwd(), {
+      prefix: "t3-git-vcs-driver-test-",
+    }),
+  ),
+);
 const layerTest = GitVcsDriver.layer.pipe(
   Layer.provideMerge(layerServerConfig),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

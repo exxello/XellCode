@@ -20,7 +20,7 @@ import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { layerVcsDriverRegistryWithGit } from "../vcs/testing/gitPluginTestLayer.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
@@ -183,7 +183,7 @@ const layerTaskFolderStore = TaskFolderStore.layer.pipe(
   Layer.provide(layerTaskFolderDb),
   Layer.provide(NodeServices.layer),
 );
-const layerRealGitDriver = GitVcsDriver.layer.pipe(
+const layerRealVcsRegistry = layerVcsDriverRegistryWithGit().pipe(
   Layer.provide(VcsProcess.layer),
   Layer.provide(
     ServerConfig.layerTest(process.cwd(), { prefix: "runtime-policy-" }).pipe(
@@ -194,7 +194,7 @@ const layerRealGitDriver = GitVcsDriver.layer.pipe(
 const layerTaskFolderPolicy = layerWithPolicy(undefined, {
   trackedFolders: [{ name: "api", path: "/tracked/api" }],
   workspaceFolders: WorkspaceFolders.layer.pipe(
-    Layer.provide(Layer.mergeAll(layerTaskFolderStore, layerRealGitDriver, layerTaskFolderDb)),
+    Layer.provide(Layer.mergeAll(layerTaskFolderStore, layerRealVcsRegistry, layerTaskFolderDb)),
     Layer.provide(NodeServices.layer),
     Layer.orDie,
   ),

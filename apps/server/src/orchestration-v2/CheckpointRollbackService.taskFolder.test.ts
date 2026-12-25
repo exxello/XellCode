@@ -22,13 +22,16 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import {
+  layerGitVcsDriver,
+  layerVcsDriverRegistryWithGit,
+} from "../vcs/testing/gitPluginTestLayer.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
@@ -86,11 +89,21 @@ const layerFor = (state: State) => {
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-rewind-" })),
     Layer.provide(layerNode),
   );
-  const layerGit = GitVcsDriver.layer.pipe(
+  const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(layerNode));
+  const layerVcs = layerVcsDriverRegistryWithGit().pipe(
+    Layer.provide(layerVcsProcess),
+    Layer.provide(layerConfig),
+    Layer.provide(Layer.mergeAll(layerNode, NodeCrypto.layer)),
+  );
+  const layerGit = layerGitVcsDriver.pipe(
+    Layer.provide(layerVcsProcess),
+    Layer.provide(NodeCrypto.layer),
     Layer.provideMerge(layerConfig),
     Layer.provideMerge(layerNode),
   );
-  const layerTaskFolders = layerTaskFoldersWithGit(state).pipe(Layer.provide(layerGit));
+  const layerTaskFolders = layerTaskFoldersWithGit(state).pipe(
+    Layer.provide(Layer.merge(layerGit, layerVcs)),
+  );
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerProjects = ProjectStore.layer.pipe(Layer.provide(layerDatabase));
   const layerRuntime = ProviderReplayHarness.layerWithRegistry(
@@ -102,15 +115,13 @@ const layerFor = (state: State) => {
       databaseLayer: layerDatabase,
       runEffectWorker: false,
       settings: {
+        enabledVcsPlugins: { git: true },
         providerInstances: {
           [providerInstanceId]: { driver, enabled: true },
         },
       },
     },
   ).pipe(Layer.provide(NodeCrypto.layer), Layer.provide(layerNode));
-  const layerVcs = VcsDriverRegistry.layer.pipe(
-    Layer.provide(VcsProcess.layer.pipe(Layer.provide(layerNode))),
-  );
   const layerCheckpointStore = CheckpointStore.layer.pipe(
     Layer.provide(layerVcs),
     Layer.provide(layerNode),
@@ -122,7 +133,7 @@ const layerFor = (state: State) => {
         layerNode,
         layerCheckpointStore,
         WorkspaceFolders.layer.pipe(
-          Layer.provide(Layer.mergeAll(layerProjects, layerTaskFolders, layerGit)),
+          Layer.provide(Layer.mergeAll(layerProjects, layerTaskFolders, layerVcs, layerNode)),
         ),
       ),
     ),
@@ -155,7 +166,6 @@ const layerFor = (state: State) => {
   ).pipe(Layer.provide(layerRuntime));
   const layerWorkflow = GitWorkflow.layerGitOnly.pipe(
     Layer.provide(layerVcs),
-    Layer.provide(layerGit),
     Layer.provide(layerNode),
   );
   return Layer.mergeAll(
@@ -187,7 +197,7 @@ const layerFor = (state: State) => {
           layerTaskFolders,
           layerConfig,
           layerNode,
-          ServerSettings.layerTest(),
+          ServerSettings.layerTest({ enabledVcsPlugins: { git: true } }),
           ThreadCommandExecutor.layer,
         ),
       ),

@@ -24,7 +24,11 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import type { VcsCreateWorktreeOptions } from "@t3tools/vcs-core/server/VcsDriver";
+import {
+  VcsRepositoryHooks,
+  type VcsRepositoryHooksPolicy,
+} from "@t3tools/vcs-core/server/VcsHost";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
@@ -88,7 +92,7 @@ const make = Effect.gen(function* () {
       ? Effect.fail(
           failure(
             "thread_credential_required",
-            "Worktree handoff and status act as the calling T3 thread, so they need an agent running inside T3 Code.",
+            "Worktree handoff and status act as the calling T3 thread, so they need an agent running inside XellCode.",
           ),
         )
       : Effect.succeed(scope as McpThreadInvocationScope);
@@ -190,11 +194,11 @@ const make = Effect.gen(function* () {
       // A thread that cannot be read might be below Full access.
       Effect.orElseSucceed((): TaskFolders.ProjectCommands => "agent-below-full-access"),
     );
-    // The repository's hooks are its own code: below Full access, Git starts none of them.
+    // The repository's hooks are its own code: below Full access, VCS starts none of them.
     const withRepositoryHooksNow = Effect.provideServiceEffect(
-      GitVcsDriver.RepositoryHooks,
+      VcsRepositoryHooks,
       projectCommandsNow.pipe(
-        Effect.map((policy): GitVcsDriver.RepositoryHooksPolicy =>
+        Effect.map((policy): VcsRepositoryHooksPolicy =>
           policy === "permitted" ? { _tag: "all" } : { _tag: "none" },
         ),
       ),
@@ -218,7 +222,7 @@ const make = Effect.gen(function* () {
     ) {
       return yield* failure(
         "invalid_request",
-        `Project workspace '${projectCwd}' is not a git repository.`,
+        `Project workspace '${projectCwd}' is not a VCS repository.`,
       );
     }
 
@@ -272,7 +276,7 @@ const make = Effect.gen(function* () {
     let startedFromOrigin = false;
     // Set when a repository the project only contains could not get its worktree.
     let leftOutDetail: string | undefined;
-    let preparedCheckout: GitVcsDriver.CreateWorktreeOptions["preparedCheckout"];
+    let preparedCheckout: VcsCreateWorktreeOptions["preparedCheckout"];
     if (startFromOrigin && projectIsRepository) {
       if (taskPlan === null) {
         preparedCheckout = yield* gitWorkflow

@@ -8,13 +8,18 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { EventId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import {
+  layerGitVcsDriver,
+  layerVcsDriverRegistryWithGit,
+} from "../vcs/testing/gitPluginTestLayer.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import * as ReviewService from "./ReviewService.ts";
 
@@ -83,10 +88,11 @@ function layer(input: {
           }),
         ).pipe(Layer.provideMerge(ProjectStore.layer), Layer.provide(sqlite));
   const serverConfig = ServerConfig.layerTest(input.workspaceRoot, input.baseDir);
-  const gitDriver = GitVcsDriver.layer.pipe(
-    Layer.provide(serverConfig),
-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
+  const settingsLayer = ServerSettings.ServerSettingsService.layerTest({
+    worktreesDirectory: input.worktreesDirectory ?? "",
+    previousWorktreesDirectories: [...(input.previousWorktreesDirectories ?? [])],
+    enabledVcsPlugins: { git: true },
+  });
   return ReviewService.layer.pipe(
     Layer.provide(KnownWorkspaces.layer),
     Layer.provide(
@@ -124,19 +130,13 @@ function layer(input: {
           }),
         ),
       ).pipe(
-        Layer.provide(VcsDriverRegistry.layer),
+        Layer.provide(layerVcsDriverRegistryWithGit()),
         Layer.provide(VcsProcess.layer),
         Layer.provide(serverConfig),
         Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     ),
-    Layer.provide(gitDriver),
-    Layer.provide(
-      ServerSettings.ServerSettingsService.layerTest({
-        worktreesDirectory: input.worktreesDirectory ?? "",
-        previousWorktreesDirectories: [...(input.previousWorktreesDirectories ?? [])],
-      }),
-    ),
+    Layer.provide(settingsLayer),
     Layer.provide(serverConfig),
     Layer.provideMerge(NodeServices.layer),
   );
@@ -314,7 +314,8 @@ describe("ReviewService", () => {
         yield* run("worktree", "add", "--detach", deleted);
       }).pipe(
         Effect.provide(
-          GitVcsDriver.layer.pipe(
+          layerGitVcsDriver.pipe(
+            Layer.provide(VcsProcess.layer),
             Layer.provide(ServerConfig.layerTest(workspaceRoot, baseDir)),
             Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           ),

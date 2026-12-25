@@ -46,8 +46,8 @@ import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
 import * as ServerSettings from "../serverSettings.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
@@ -166,6 +166,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     prefix: "t3-worktree-mcp-test-",
   }).pipe(Layer.provide(NodeServices.layer));
   const layerSettings = ServerSettings.layerTest({
+    enabledVcsPlugins: { git: true },
     newWorktreesStartFromOrigin: false,
     ...(options.projectNewWorktreesStartFromOrigin === undefined
       ? {}

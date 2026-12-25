@@ -100,8 +100,21 @@ import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { isAliasOfUpstreamHead, isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
+import {
+  VcsPushHooksUnapprovedError,
+  type VcsCreateWorktreeOptions,
+  type VcsLocalStatusDetails,
+  type VcsPreparedCheckout,
+  type VcsRemoteStatusDetails,
+  type VcsRemoteStatusOptions,
+} from "@t3tools/vcs-core/server/VcsDriver";
+import { VcsBackgroundWork, VcsRepositoryHooks } from "@t3tools/vcs-core/server/VcsHost";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import {
+  isAliasOfUpstreamHead,
+  isNonRepositoryGitStderr,
+  makeVcsManagerAdapter,
+} from "./vcsManagerAdapter.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -124,10 +137,10 @@ export interface GitLocalStatusOptions {
   readonly includeBranchChanges?: boolean;
 }
 
-export interface GitRemoteStatusOptions extends GitVcsDriver.GitRemoteStatusOptions {
+export interface GitRemoteStatusOptions extends VcsRemoteStatusOptions {
   readonly refreshMissingPullRequest?: boolean;
   /** Details the caller just read without fetching; used instead of reading them again. */
-  readonly statusDetails?: GitVcsDriver.GitRemoteStatusDetails;
+  readonly statusDetails?: VcsRemoteStatusDetails;
 }
 
 export type GitBranchPullRequest = NonNullable<VcsStatusResult["pr"]> & {
@@ -181,7 +194,7 @@ export class GitPullRequestNotOpenedError extends Schema.TaggedError<GitPullRequ
   }
 }
 
-const isPushHooksUnapproved = Schema.is(GitVcsDriver.PushHooksUnapprovedError);
+const isPushHooksUnapproved = Schema.is(VcsPushHooksUnapprovedError);
 
 export interface GitCreatePullRequestResult {
   readonly status: "created" | "opened_existing";
@@ -205,10 +218,12 @@ export class GitManager extends Context.Service<
   {
     readonly createWorktree: (
       input: VcsCreateWorktreeInput,
-      options?: GitVcsDriver.CreateWorktreeOptions,
+      options?: VcsCreateWorktreeOptions,
     ) => Effect.Effect<VcsCreateWorktreeResult, GitCommandError>;
-    /** `GitVcsDriver.prepareWorktreeCheckout`, when the settings ask for a fast checkout. */
-    readonly prepareWorktreeCheckout: GitVcsDriver.GitVcsDriver["Service"]["prepareWorktreeCheckout"];
+    readonly prepareWorktreeCheckout: (
+      cwd: string,
+      refName: string,
+    ) => Effect.Effect<VcsPreparedCheckout, never, Scope.Scope>;
     /** Checks out the submodules of a worktree of the repository at `cwd`, as creating it does. */
     readonly updateWorktreeSubmodules: (input: {
       readonly cwd: string;
@@ -217,7 +232,7 @@ export class GitManager extends Context.Service<
     readonly status: (
       input: VcsStatusInput,
     ) => Effect.Effect<VcsStatusResult, GitManagerServiceError>;
-    readonly readNonDefaultBranch: GitVcsDriver.GitVcsDriver["Service"]["readNonDefaultBranch"];
+    readonly readNonDefaultBranch: (cwd: string) => Effect.Effect<string | null, GitCommandError>;
     readonly localStatus: (
       input: VcsStatusInput,
       options?: GitLocalStatusOptions,
@@ -915,7 +930,8 @@ function toPullRequestHeadRemoteInfo(pr: {
 }
 
 export const make = Effect.gen(function* () {
-  const gitCore = yield* GitVcsDriver.GitVcsDriver;
+  const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
+  const gitCore = makeVcsManagerAdapter(vcsRegistry);
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -1100,7 +1116,7 @@ export const make = Effect.gen(function* () {
     cwd: string,
     branch: string,
   ) {
-    const policy = yield* GitVcsDriver.RepositoryHooks;
+    const policy = yield* VcsRepositoryHooks;
     if (policy._tag !== "approved-push") return;
     const hooks = yield* gitCore.pushHooks(cwd).pipe(
       Effect.mapError(
@@ -1624,7 +1640,7 @@ export const make = Effect.gen(function* () {
   const canonicalizeExistingPath = (value: string) =>
     fileSystem.realPath(value).pipe(Effect.orElseSucceed(() => value));
   const normalizeStatusCacheKey = canonicalizeExistingPath;
-  const nonRepositoryStatusDetails: GitVcsDriver.GitStatusDetails = {
+  const nonRepositoryStatusDetails: VcsLocalStatusDetails = {
     isRepo: false,
     hasOriginRemote: false,
     isDefaultBranch: false,
@@ -1641,17 +1657,32 @@ export const make = Effect.gen(function* () {
     cwd: string,
     includeBranchChanges: boolean,
   ) {
+    const handle = yield* vcsRegistry.detect({ cwd }).pipe(Effect.orElseSucceed(() => null));
+    if (!handle) {
+      return {
+        isRepo: false,
+        hasPrimaryRemote: false,
+        isDefaultRef: false,
+        refName: null,
+        hasWorkingTreeChanges: false,
+        workingTree: { files: [], insertions: 0, deletions: 0 },
+      } satisfies VcsStatusLocalResult;
+    }
+
     const details = yield* gitCore
       .statusDetailsLocal(cwd, { includeDivergence: false, includeBranchChanges })
       .pipe(
         Effect.catchIf(isNotGitRepositoryError, () => Effect.succeed(nonRepositoryStatusDetails)),
       );
-    const hostingProvider = details.hasOriginRemote
-      ? yield* resolveHostingProviderForLocalStatus(cwd, details.branch)
-      : null;
+    const hostingProvider =
+      details.hasOriginRemote && handle.driver.capabilities.supportsRemoteHosting
+        ? yield* resolveHostingProviderForLocalStatus(cwd, details.branch)
+        : null;
 
     return {
       isRepo: details.isRepo,
+      vcsKind: handle.kind,
+      capabilities: handle.driver.capabilities,
       ...(hostingProvider ? { sourceControlProvider: hostingProvider } : {}),
       hasPrimaryRemote: details.hasOriginRemote,
       isDefaultRef: details.isDefaultBranch,
@@ -1993,6 +2024,11 @@ export const make = Effect.gen(function* () {
     cwd: string,
     options?: GitRemoteStatusOptions,
   ) {
+    const handle = yield* vcsRegistry.detect({ cwd }).pipe(Effect.orElseSucceed(() => null));
+    if (!handle) {
+      return null;
+    }
+
     const details =
       options?.statusDetails ??
       (yield* gitCore
@@ -2002,8 +2038,9 @@ export const make = Effect.gen(function* () {
       return null;
     }
 
+    const supportsChangeRequests = handle.driver.capabilities.supportsChangeRequests;
     const { pr, headSha } =
-      details.branch !== null && details.hasPrimaryRemote
+      supportsChangeRequests && details.branch !== null && details.hasPrimaryRemote
         ? yield* lookupStatusPr(
             cwd,
             {
@@ -2704,11 +2741,11 @@ export const make = Effect.gen(function* () {
   // read or unbatched request so a GitHub batch can collect more than four heads.
   const branchPrLookups = yield* Semaphore.make(4);
   const withCleanupPermit = <A, E, R>(lookup: Effect.Effect<A, E, R>) =>
-    Effect.flatMap(GitVcsDriver.BackgroundGitWork, (background) =>
+    Effect.flatMap(VcsBackgroundWork, (background) =>
       background ? lookup : branchPrLookups.withPermit(lookup),
     );
   const withBackgroundPermit = <A, E, R>(read: Effect.Effect<A, E, R>) =>
-    Effect.flatMap(GitVcsDriver.BackgroundGitWork, (background) =>
+    Effect.flatMap(VcsBackgroundWork, (background) =>
       background ? branchPrLookups.withPermit(read) : read,
     );
   const findLatestPrForHeadContext = Effect.fn("findLatestPrForHeadContext")(function* (
@@ -3115,7 +3152,7 @@ export const make = Effect.gen(function* () {
         },
         ...(commitProgress ? { progress: commitProgress } : {}),
       })
-      .pipe(Effect.catchTags({ GitNothingToCommitError: () => Effect.succeed(null) }));
+      .pipe(Effect.catchTags({ VcsNothingToCommitError: () => Effect.succeed(null) }));
     if (!committed) {
       return { status: "skipped_no_changes" as const };
     }
@@ -3806,7 +3843,7 @@ export const make = Effect.gen(function* () {
       ? opening
       : opening.pipe(
           Effect.provideService(
-            GitVcsDriver.RepositoryHooks,
+            VcsRepositoryHooks,
             input.pushHooks === "off"
               ? { _tag: "none" }
               : { _tag: "approved-push", digest: input.pushHooks.approvedDigest },
@@ -4402,9 +4439,23 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const requireChangeRequestsSupport = Effect.fn("GitManager.requireChangeRequestsSupport")(
+    function* (operation: string, cwd: string) {
+      const handle = yield* vcsRegistry.detect({ cwd }).pipe(Effect.orElseSucceed(() => null));
+      if (handle && !handle.driver.capabilities.supportsChangeRequests) {
+        return yield* new GitManagerError({
+          operation,
+          cwd,
+          detail: `${handle.driver.definition.label} does not support pull requests or remote change requests.`,
+        });
+      }
+    },
+  );
+
   const resolvePullRequest: GitManager["Service"]["resolvePullRequest"] = Effect.fn(
     "resolvePullRequest",
   )(function* (input) {
+    yield* requireChangeRequestsSupport("resolvePullRequest", input.cwd);
     const reference = normalizePullRequestReference(input.reference);
     const pullRequest = yield* (yield* changeRequestProvider(input.cwd, reference))
       .getChangeRequest({ cwd: input.cwd, reference })
@@ -4446,6 +4497,7 @@ export const make = Effect.gen(function* () {
   const preparePullRequestThread: GitManager["Service"]["preparePullRequestThread"] = Effect.fn(
     "preparePullRequestThread",
   )(function* (input) {
+    yield* requireChangeRequestsSupport("preparePullRequestThread", input.cwd);
     const maybeRunSetupScript = (worktreePath: string) => {
       if (!input.threadId) {
         return Effect.void;
@@ -5051,6 +5103,9 @@ export const make = Effect.gen(function* () {
       const stepBranch = input.featureBranch ? undefined : input.expectedBranch;
 
       const prepare = Effect.fn("runStackedAction.prepare")(function* () {
+        if (wantsPr) {
+          yield* requireChangeRequestsSupport("runStackedAction", input.cwd);
+        }
         const initialStatus = yield* gitCore.statusDetails(input.cwd, { includeNumstat: false });
         const wantsCommit = isCommitAction(input.action);
         const wantsPush =

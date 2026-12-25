@@ -11,8 +11,17 @@ import {
   type SourceControlHostCredentials,
   type SourceControlHostSettings,
 } from "@t3tools/client-runtime/source-control-clients";
+import {
+  addVcsPluginModule,
+  isVcsDiscoveryItemEnabled,
+  removeVcsPluginModule,
+  toggleVcsPluginMap,
+  vcsCapabilitySummaryLabels,
+  vcsDiscoveryItemSummary,
+} from "@t3tools/client-runtime/vcs-plugins";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
+import type { VcsDriverKind } from "@t3tools/contracts/vcs";
 import * as Option from "effect/Option";
 import { useNavigation } from "@react-navigation/native";
 import { type M, msg, useGT, useMessages } from "gt-react-native";
@@ -20,6 +29,7 @@ import { useState } from "react";
 import { Platform, View } from "react-native";
 import { tryOpenExternalUrl } from "../../../lib/openExternalUrl";
 
+import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import { SecretTextInput } from "../../../components/ui/SecretTextInput";
@@ -29,6 +39,7 @@ import { sourceControlEnvironment } from "../../../state/sourceControl";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { ConnectionFormField } from "../../connection/ConnectionFormField";
 import { SourceControlIcon } from "../../projects/SourceControlIcon";
+import { ListChoiceRow as SettingsChoiceRow } from "../../../components/ui/ListChoiceRow";
 import type { SettingsTarget } from "../settings-environment-filter";
 import { SettingsProviderRow } from "./SettingsProviderRow";
 import { SettingsSection } from "./SettingsSection";
@@ -42,8 +53,8 @@ const hasToken = (token: SettingsSecretValue | undefined) =>
   typeof token === "string" ? token.length > 0 : token !== undefined;
 
 /**
- * Every hosting integration each selected environment knows: whether it works there, whether
- * the project pickers offer it, and its credentials where the app can set them.
+ * Every VCS plugin and hosting integration each selected environment knows: whether each VCS
+ * plugin is enabled, which hosting providers are offered, and host credentials.
  */
 export function SourceControlProvidersSection(props: {
   readonly environments: readonly SettingsTarget[];
@@ -56,6 +67,11 @@ export function SourceControlProvidersSection(props: {
         <EnvironmentProviders
           key={environment.environmentId}
           environment={environment}
+          vcsTitle={
+            props.environments.length > 1
+              ? gt`Version Control · ${{ environment: environment.label }}`
+              : gt`Version Control`
+          }
           title={
             props.environments.length > 1
               ? gt`Source control providers · ${{ environment: environment.label }}`
@@ -70,6 +86,7 @@ export function SourceControlProvidersSection(props: {
 
 function EnvironmentProviders(props: {
   readonly environment: SettingsTarget;
+  readonly vcsTitle: string;
   readonly title: string;
   readonly disabled: boolean;
 }) {
@@ -82,13 +99,42 @@ function EnvironmentProviders(props: {
   );
   const canUpdate = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    label: "save source control providers",
+    label: "save source control settings",
   });
   const navigation = useNavigation();
+  const [moduleDraft, setModuleDraft] = useState("");
+  const vcsItems = discovery.data?.versionControlSystems ?? [];
   const items = discovery.data?.sourceControlProviders ?? [];
-  const offered = environment.serverConfig.settings.offeredSourceControlProviders;
+  const settings = environment.serverConfig.settings;
+  const offered = settings.offeredSourceControlProviders;
+  const enabledVcsPlugins = settings.enabledVcsPlugins;
+  const defaultVcsPlugin = settings.defaultVcsPlugin ?? null;
+  const vcsPluginModules = settings.vcsPluginModules ?? [];
   const disabled = props.disabled || !canUpdate;
-  if (items.length === 0) {
+  const enabledVcsItems = vcsItems.filter(
+    (item) => item.implemented && isVcsDiscoveryItemEnabled(item, enabledVcsPlugins),
+  );
+  const saveVcsPatch = (patch: {
+    readonly enabledVcsPlugins?: Record<string, boolean>;
+    readonly defaultVcsPlugin?: VcsDriverKind | null;
+    readonly vcsPluginModules?: ReadonlyArray<string>;
+  }) => {
+    void updateSettings({
+      environmentId,
+      input: { patch },
+    }).then(() => {
+      discovery.refresh();
+    });
+  };
+
+  const handleAddModule = () => {
+    const next = addVcsPluginModule(vcsPluginModules, moduleDraft);
+    if (next === vcsPluginModules) return;
+    saveVcsPatch({ vcsPluginModules: next });
+    setModuleDraft("");
+  };
+
+  if (vcsItems.length === 0 && items.length === 0) {
     return discovery.error ? (
       <SettingsSection title={props.title} footer={discovery.error}>
         <View className="p-4">
@@ -97,48 +143,166 @@ function EnvironmentProviders(props: {
       </SettingsSection>
     ) : null;
   }
+
   return (
-    <SettingsSection title={props.title}>
-      {items.map((item, index) => {
-        const definition = sourceControlClients.find(item.kind);
-        return (
-          <SettingsProviderRow
-            key={item.kind}
-            icon={
-              <SourceControlIcon
-                icon={definition?.icon ?? null}
-                size={Platform.OS === "android" ? 20 : 18}
-                colorClassName="accent-icon"
-              />
-            }
-            label={item.label}
-            detail={Option.getOrNull(item.version)}
-            description={sourceControlProviderSummary(item, messages)}
-            ready={sourceControlProviderReady(item)}
-            separated={index > 0}
-            {...(definition?.credentials || definition?.settings
-              ? {
-                  onPress: () =>
-                    navigation.navigate("SettingsSourceControlProvider", {
-                      environmentId,
-                      kind: item.kind,
-                    }),
+    <>
+      {vcsItems.length > 0 ? (
+        <SettingsSection title={props.vcsTitle}>
+          {vcsItems.map((item, index) => {
+            const enabled = isVcsDiscoveryItemEnabled(item, enabledVcsPlugins);
+            const caps = vcsCapabilitySummaryLabels(item.capabilities, messages);
+            const summary = vcsDiscoveryItemSummary(item, enabled, messages);
+            const description = caps.length > 0 ? `${summary} · ${caps.join(", ")}` : summary;
+            return (
+              <SettingsProviderRow
+                key={item.kind}
+                icon={
+                  <SymbolView
+                    name="arrow.triangle.branch"
+                    size={Platform.OS === "android" ? 18 : 16}
+                    tintColorClassName="accent-icon"
+                  />
                 }
-              : {})}
-            toggle={{
-              accessibilityLabel: gt`Offer ${{ provider: item.label }} when adding or publishing a project`,
-              value: isSourceControlProviderOffered(offered, item.kind),
-              disabled,
-              onValueChange: (value) =>
-                void updateSettings({
-                  environmentId,
-                  input: { patch: { offeredSourceControlProviders: { [item.kind]: value } } },
-                }),
-            }}
+                label={item.label}
+                detail={item.source === "external" ? gt`External` : Option.getOrNull(item.version)}
+                description={description}
+                ready={enabled && item.status === "available"}
+                separated={index > 0}
+                {...(item.implemented
+                  ? {
+                      toggle: {
+                        accessibilityLabel: gt`Enable ${{ label: item.label }} version control plugin`,
+                        value: enabled,
+                        disabled,
+                        onValueChange: (value) =>
+                          saveVcsPatch({
+                            enabledVcsPlugins: toggleVcsPluginMap(
+                              enabledVcsPlugins,
+                              item.kind,
+                              value,
+                            ),
+                          }),
+                      },
+                    }
+                  : {})}
+              />
+            );
+          })}
+        </SettingsSection>
+      ) : null}
+
+      {enabledVcsItems.length > 0 ? (
+        <SettingsSection title={gt`Default version control`}>
+          <SettingsChoiceRow
+            label={gt`Automatic`}
+            description={gt`Use the first enabled version control plugin when initializing repositories.`}
+            selected={defaultVcsPlugin === null}
+            separated={false}
+            disabled={disabled}
+            onPress={() => saveVcsPatch({ defaultVcsPlugin: null })}
           />
-        );
-      })}
-    </SettingsSection>
+          {enabledVcsItems.map((item) => (
+            <SettingsChoiceRow
+              key={`default-vcs:${item.kind}`}
+              label={item.label}
+              description={
+                item.description ?? gt`Use ${{ label: item.label }} for new repositories.`
+              }
+              selected={defaultVcsPlugin === item.kind}
+              separated
+              disabled={disabled}
+              onPress={() => saveVcsPatch({ defaultVcsPlugin: item.kind })}
+            />
+          ))}
+        </SettingsSection>
+      ) : null}
+
+      <SettingsSection
+        title={gt`External VCS plugins`}
+        footer={gt`Modules dropped in plugins/vcs/ inside the server state directory are also discovered automatically.`}
+      >
+        <View className="gap-3 p-4">
+          <ConnectionFormField
+            label={gt`Plugin module path`}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder={gt`/path/to/my-vcs-plugin.mjs`}
+            editable={!disabled}
+            value={moduleDraft}
+            onChangeText={setModuleDraft}
+          />
+          <Button
+            label={gt`Add module`}
+            tone="secondary"
+            disabled={disabled || moduleDraft.trim().length === 0}
+            onPress={handleAddModule}
+          />
+          {vcsPluginModules.map((entry) => (
+            <View
+              key={entry}
+              className="flex-row items-center justify-between gap-2 border-t border-border-subtle pt-2"
+            >
+              <Text className="min-w-0 flex-1 font-mono text-xs text-foreground" numberOfLines={1}>
+                {entry}
+              </Text>
+              <Button
+                label={gt`Remove`}
+                tone="danger"
+                size="compact"
+                disabled={disabled}
+                onPress={() =>
+                  saveVcsPatch({ vcsPluginModules: removeVcsPluginModule(vcsPluginModules, entry) })
+                }
+              />
+            </View>
+          ))}
+        </View>
+      </SettingsSection>
+
+      {items.length > 0 ? (
+        <SettingsSection title={props.title}>
+          {items.map((item, index) => {
+            const definition = sourceControlClients.find(item.kind);
+            return (
+              <SettingsProviderRow
+                key={item.kind}
+                icon={
+                  <SourceControlIcon
+                    icon={definition?.icon ?? null}
+                    size={Platform.OS === "android" ? 20 : 18}
+                    colorClassName="accent-icon"
+                  />
+                }
+                label={item.label}
+                detail={Option.getOrNull(item.version)}
+                description={sourceControlProviderSummary(item, messages)}
+                ready={sourceControlProviderReady(item)}
+                separated={index > 0}
+                {...(definition?.credentials || definition?.settings
+                  ? {
+                      onPress: () =>
+                        navigation.navigate("SettingsSourceControlProvider", {
+                          environmentId,
+                          kind: item.kind,
+                        }),
+                    }
+                  : {})}
+                toggle={{
+                  accessibilityLabel: gt`Offer ${{ provider: item.label }} when adding or publishing a project`,
+                  value: isSourceControlProviderOffered(offered, item.kind),
+                  disabled,
+                  onValueChange: (value) =>
+                    void updateSettings({
+                      environmentId,
+                      input: { patch: { offeredSourceControlProviders: { [item.kind]: value } } },
+                    }),
+                }}
+              />
+            );
+          })}
+        </SettingsSection>
+      ) : null}
+    </>
   );
 }
 

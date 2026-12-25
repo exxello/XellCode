@@ -27,7 +27,6 @@ import * as ServerSettings from "../../apps/server/src/serverSettings.ts";
 import * as VcsProcess from "../../apps/server/src/vcs/VcsProcess.ts";
 import * as VcsDriverRegistry from "../../apps/server/src/vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "../../apps/server/src/vcs/VcsProjectConfig.ts";
-import * as GitVcsDriver from "../../apps/server/src/vcs/GitVcsDriver.ts";
 import * as ProcessRunner from "../../apps/server/src/processRunner.ts";
 import * as ServerConfig from "../../apps/server/src/config.ts";
 
@@ -153,18 +152,14 @@ await Effect.runPromise(
     );
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(
-        ProcessRunner.layer,
-        SourceControlProviderRegistry.layer.pipe(
-          Layer.provide(SourceControlBuiltInDrivers.layer),
-          Layer.provide(FeatureFlags.layer),
-          Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer))),
-          Layer.provide(GitVcsDriver.layer),
-          Layer.provide(VcsProcess.layer),
-          Layer.provide(FetchHttpClient.layer),
-        ),
-      ).pipe(
+      SourceControlProviderRegistry.layer.pipe(
+        Layer.provide(SourceControlBuiltInDrivers.layer),
+        Layer.provide(FeatureFlags.layer),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer))),
+        Layer.provide(VcsProcess.layer),
+        Layer.provide(FetchHttpClient.layer),
+        Layer.provideMerge(ProcessRunner.layer),
         Layer.provideMerge(
           ServerConfig.layerTest(process.cwd(), { prefix: "t3-title-evaluation-state-" }),
         ),

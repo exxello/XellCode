@@ -20,9 +20,14 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
 import type * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import {
+  layerGitVcsDriver,
+  layerVcsDriverRegistryWithGit,
+} from "../vcs/testing/gitPluginTestLayer.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
   approveLayoutCommands,
@@ -83,7 +88,13 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     name: "thread-launch",
     baseDir: options.workspaceRoot,
     adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([codexAdapter]),
-    ...(options.serverSettings === undefined ? {} : { settings: options.serverSettings }),
+    settings: {
+      ...options.serverSettings,
+      enabledVcsPlugins: {
+        git: true,
+        ...options.serverSettings?.enabledVcsPlugins,
+      },
+    },
   });
   const overrides = Layer.mergeAll(
     Layer.effect(
@@ -174,7 +185,8 @@ const withGitRepo = <A, E>(
     return yield* run(ctx);
   }).pipe(
     Effect.provide(
-      GitVcsDriver.layer.pipe(
+      layerGitVcsDriver.pipe(
+        Layer.provide(VcsProcess.layer),
         Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix })),
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
@@ -484,12 +496,13 @@ it.live(
           trackedFolders: [],
           thread: null,
         };
-        const layerGit = GitVcsDriver.layer.pipe(
+        const layerVcs = layerVcsDriverRegistryWithGit().pipe(
+          Layer.provide(VcsProcess.layer),
           Layer.provideMerge(ServerConfig.layerTest(repo, { prefix: "t3-launch-layout-" })),
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
         const layerTaskFolders = layerTaskFoldersWithGit(state).pipe(
-          Layer.provide(layerGit),
+          Layer.provide(layerVcs),
           Layer.orDie,
         );
         const readRan = fs.readFileString(ran).pipe(Effect.orElseSucceed(() => ""));
@@ -932,12 +945,13 @@ it.live(
           })),
           thread: null,
         };
-        const layerGit = GitVcsDriver.layer.pipe(
+        const layerVcs = layerVcsDriverRegistryWithGit().pipe(
+          Layer.provide(VcsProcess.layer),
           Layer.provideMerge(ServerConfig.layerTest(umbrella, { prefix: "t3-launch-many-" })),
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
         const layerTaskFolders = layerTaskFoldersWithGit(state).pipe(
-          Layer.provide(layerGit),
+          Layer.provide(layerVcs),
           Layer.orDie,
         );
 
@@ -1002,12 +1016,13 @@ it.live(
           trackedFolders: [],
           thread: null,
         };
-        const layerGit = GitVcsDriver.layer.pipe(
+        const layerVcs = layerVcsDriverRegistryWithGit().pipe(
+          Layer.provide(VcsProcess.layer),
           Layer.provideMerge(ServerConfig.layerTest(umbrella, { prefix: "t3-launch-broken-" })),
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
         const layerTaskFolders = layerTaskFoldersWithGit(state).pipe(
-          Layer.provide(layerGit),
+          Layer.provide(layerVcs),
           Layer.orDie,
         );
 

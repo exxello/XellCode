@@ -55,7 +55,7 @@ import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as SourceControlRepositoryService from "../../../sourceControl/SourceControlRepositoryService.ts";
-import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import * as VcsDriverRegistry from "../../../vcs/VcsDriverRegistry.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const shared = {
@@ -257,7 +257,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ...shared.dependencies,
     ThreadLaunchService.ThreadLaunchService,
     ManagedProjectFolders.ManagedProjectFolders,
-    GitVcsDriver.GitVcsDriver,
+    VcsDriverRegistry.VcsDriverRegistry,
     FileSystem.FileSystem,
     ServerConfig.ServerConfig,
     ServerSettings.ServerSettingsService,
@@ -281,7 +281,7 @@ const ThreadImportTool = Tool.make("t3_thread_import", {
     ProviderRegistry.ProviderRegistry,
     HandoffImport.HandoffImport,
     ManagedProjectFolders.ManagedProjectFolders,
-    GitVcsDriver.GitVcsDriver,
+    VcsDriverRegistry.VcsDriverRegistry,
     FileSystem.FileSystem,
   ],
 })

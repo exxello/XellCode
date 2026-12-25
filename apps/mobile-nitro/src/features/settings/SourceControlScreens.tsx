@@ -22,10 +22,20 @@ import {
   type SourceControlHostCredentials,
   type SourceControlHostSettings,
 } from "@t3tools/client-runtime/source-control-clients";
+import {
+  addVcsPluginModule,
+  isVcsDiscoveryItemEnabled,
+  removeVcsPluginModule,
+  resolveEffectiveDefaultVcsPlugin,
+  toggleVcsPluginMap,
+  vcsCapabilitySummaryLabels,
+  vcsDiscoveryItemSummary,
+} from "@t3tools/client-runtime/vcs-plugins";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { IssueTrackerConnection, IssueTrackerConnectionList } from "@t3tools/contracts/issue";
 import type { SourceControlSignInPrompt } from "@t3tools/contracts/sourceControl";
+import type { VcsDriverKind } from "@t3tools/contracts/vcs";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
@@ -269,8 +279,8 @@ function ActionLine(props: {
 }
 
 /**
- * Every hosting integration the environment knows: whether it works there, whether the project
- * pickers offer it, and its credentials where the app can set them. Then its issue trackers.
+ * Every VCS plugin and hosting integration the environment knows: whether each VCS plugin is
+ * enabled, which hosting providers are offered, and host credentials. Then its issue trackers.
  */
 export function SourceControlSections(props: {
   readonly target: SettingsTarget;
@@ -279,11 +289,190 @@ export function SourceControlSections(props: {
   // One page block, so it spaces its own sections like SettingsPage does.
   return (
     <View layout={{ gap: 28 }}>
+      <EnvironmentVcsPlugins target={props.target} canWrite={props.canWrite} />
       <EnvironmentProviders target={props.target} canWrite={props.canWrite} />
       {props.target.serverConfig.environment.capabilities.issues === true ? (
         <EnvironmentTrackers target={props.target} />
       ) : null}
     </View>
+  );
+}
+
+function EnvironmentVcsPlugins(props: {
+  readonly target: SettingsTarget;
+  readonly canWrite: boolean;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const { environmentId } = props.target;
+  const discovery = useQuery(sourceControlEnvironment.discovery({ environmentId, input: {} }));
+  const canUpdate = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
+  const [failure, setFailure] = useState<string | null>(null);
+  const [moduleDraft, setModuleDraft] = useState("");
+  const [draftResetKey, setDraftResetKey] = useState(0);
+  const vcsItems = discovery.data?.versionControlSystems ?? [];
+  const settings = props.target.serverConfig.settings;
+  const enabledVcsPlugins = settings.enabledVcsPlugins;
+  const defaultVcsPlugin = settings.defaultVcsPlugin ?? null;
+  const vcsPluginModules = settings.vcsPluginModules ?? [];
+  const disabled = !props.canWrite || !canUpdate;
+  const enabledVcsItems = vcsItems.filter(
+    (item) => item.implemented && isVcsDiscoveryItemEnabled(item, enabledVcsPlugins),
+  );
+  const effectiveDefault = resolveEffectiveDefaultVcsPlugin({
+    defaultVcsPlugin,
+    enabledVcsPlugins,
+    discoveredItems: vcsItems,
+  });
+
+  const saveVcsPatch = (patch: {
+    readonly enabledVcsPlugins?: Record<string, boolean>;
+    readonly defaultVcsPlugin?: VcsDriverKind | null;
+    readonly vcsPluginModules?: ReadonlyArray<string>;
+  }) => {
+    setFailure(null);
+    return runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateSettings,
+      { environmentId, input: { patch } },
+      { label: "save version control settings" },
+    ).then((result) => {
+      if (result._tag !== "Success") {
+        setFailure(saveFailure(result));
+        return;
+      }
+      discovery.refresh();
+    });
+  };
+
+  const defaultLabel = (() => {
+    if (defaultVcsPlugin === null) {
+      const effectiveLabel =
+        vcsItems.find((item) => item.kind === effectiveDefault)?.label ?? effectiveDefault;
+      return effectiveLabel
+        ? m(msg`Automatic (${{ label: effectiveLabel }})`)
+        : m(msg("Automatic"));
+    }
+    return vcsItems.find((item) => item.kind === defaultVcsPlugin)?.label ?? defaultVcsPlugin;
+  })();
+
+  const pickDefaultVcs = () => {
+    const options: ReadonlyArray<{ readonly kind: VcsDriverKind | null; readonly title: string }> =
+      [
+        { kind: null, title: m(msg("Automatic")) },
+        ...enabledVcsItems.map((item) => ({ kind: item.kind, title: item.label })),
+      ];
+    void chooseOption(
+      m(msg("Default version control")),
+      options.map((option) => ({
+        title: option.title,
+        selected: defaultVcsPlugin === option.kind,
+      })),
+    ).then((index) => {
+      const chosen = options[index];
+      if (!chosen) return;
+      void saveVcsPatch({ defaultVcsPlugin: chosen.kind });
+    });
+  };
+
+  const addModule = () => {
+    const next = addVcsPluginModule(vcsPluginModules, moduleDraft);
+    if (next === vcsPluginModules) return;
+    setModuleDraft("");
+    setDraftResetKey((value) => value + 1);
+    void saveVcsPatch({ vcsPluginModules: next });
+  };
+
+  return (
+    <>
+      {vcsItems.length > 0 ? (
+        <GroupedSection title={m(msg("Version Control"))}>
+          {vcsItems.map((item) => {
+            const enabled = isVcsDiscoveryItemEnabled(item, enabledVcsPlugins);
+            const caps = vcsCapabilitySummaryLabels(item.capabilities, m);
+            const summary = vcsDiscoveryItemSummary(item, enabled, m);
+            const description = caps.length > 0 ? `${summary} · ${caps.join(", ")}` : summary;
+            return (
+              <IntegrationRow
+                key={item.kind}
+                icon={<Icon name="arrow.triangle.branch" size={MARK_SIZE} color={theme.icon} />}
+                label={item.label}
+                detail={
+                  item.source === "external" ? m(msg("External")) : Option.getOrNull(item.version)
+                }
+                description={description}
+                ready={enabled && item.status === "available"}
+                {...(item.implemented
+                  ? {
+                      toggle: {
+                        value: enabled,
+                        disabled,
+                        onChange: (value) =>
+                          void saveVcsPatch({
+                            enabledVcsPlugins: toggleVcsPluginMap(
+                              enabledVcsPlugins,
+                              item.kind,
+                              value,
+                            ),
+                          }),
+                      },
+                    }
+                  : {})}
+              />
+            );
+          })}
+          {enabledVcsItems.length > 0 ? (
+            <GroupedRow
+              icon="checkmark.circle"
+              title={m(msg("Default version control"))}
+              detail={defaultLabel}
+              {...(disabled ? { tint: theme.tertiary } : { onPress: pickDefaultVcs })}
+            />
+          ) : null}
+        </GroupedSection>
+      ) : null}
+
+      <GroupedSection
+        title={m(msg("External VCS plugins"))}
+        footer={m(
+          msg(
+            "Modules dropped in plugins/vcs/ inside the server state directory are also discovered automatically.",
+          ),
+        )}
+      >
+        <LabeledField
+          key={draftResetKey}
+          label={m(msg("Plugin module path"))}
+          placeholder="/path/to/my-vcs-plugin.mjs"
+          defaultValue=""
+          onChange={setModuleDraft}
+        />
+        <ActionLine
+          icon="plus.circle"
+          title={m(msg("Add module"))}
+          disabled={disabled || moduleDraft.trim().length === 0}
+          onPress={addModule}
+        />
+        {vcsPluginModules.map((entry) => (
+          <GroupedRow
+            key={entry}
+            icon="trash"
+            title={entry}
+            subtitle={m(msg("Tap to remove"))}
+            {...(disabled
+              ? { tint: theme.tertiary }
+              : {
+                  tint: theme.danger,
+                  onPress: () =>
+                    void saveVcsPatch({
+                      vcsPluginModules: removeVcsPluginModule(vcsPluginModules, entry),
+                    }),
+                })}
+          />
+        ))}
+      </GroupedSection>
+      {failure === null ? null : <Note tone="danger">{failure}</Note>}
+    </>
   );
 }
 
@@ -484,7 +673,7 @@ export function SourceControlProviderScreen() {
   );
 }
 
-/** Signs an environment in through a forge's own app, such as T3 Code for GitHub. */
+/** Signs an environment in through a forge's own app, such as XellCode for GitHub. */
 function AppSignInRow(props: {
   readonly environment: SettingsTarget;
   readonly definition: SourceControlDefinition;

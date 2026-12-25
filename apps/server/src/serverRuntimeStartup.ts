@@ -45,9 +45,9 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
-import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import { VcsAutomaticFetchInterval, VcsAwaitStatusFetch } from "@t3tools/vcs-core/server/VcsHost";
+import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
-import { VcsAutomaticFetchInterval } from "./vcs/VcsAutomaticFetchInterval.ts";
 import { remoteRefreshFailureDelay } from "./vcs/VcsStatusBroadcaster.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
@@ -246,7 +246,7 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
   settings = DEFAULT_SERVER_SETTINGS,
   pacing?: AutoPullPacing,
 ) {
-  const git = yield* GitVcsDriver.GitVcsDriver;
+  const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const workflow = yield* GitWorkflowService.GitWorkflowService;
   const workspaceRoots = [
     ...new Set(
@@ -265,17 +265,21 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
     (cwd) =>
       Effect.gen(function* () {
         const startedAtMs = yield* Clock.currentTimeMillis;
-        // The driver reports a missing or non-Git folder as a successful non-repository status,
-        // so it backs off like a failure without being logged as one.
         let notARepository = false;
         const failure = yield* Effect.gen(function* () {
-          // Startup checks once, so it waits for the fetch rather than reading the old references.
-          // The remote status is cheap; the working-tree scan runs only for a checkout that is behind.
-          const remote = yield* git
-            .statusDetailsRemote(cwd, { includeAheadOfDefault: false })
-            .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
           const skip = (reason: string) =>
             Effect.logDebug("Skipped automatic project pull", { cwd, reason });
+          const handle = yield* vcsRegistry.detect({ cwd });
+          if (!handle) {
+            notARepository = true;
+            return yield* skip("not-a-repository");
+          }
+          if (!handle.driver.capabilities.supportsPull || !handle.driver.pullCurrentBranch) {
+            return yield* skip("pull-unsupported");
+          }
+          const remote = yield* handle.driver
+            .statusDetailsRemote(cwd, { includeAheadOfDefault: false })
+            .pipe(Effect.provideService(VcsAwaitStatusFetch, true));
           if (!remote.isRepo) {
             notARepository = true;
             return yield* skip("not-a-repository");
@@ -427,7 +431,7 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
 
 /** Prints the one-time admin pairing URL to stdout only; logger records reach trace files and collectors. */
 export const announceStartupPairingUrl = (pairingUrl: string) =>
-  Effect.logInfo("Authentication required. Open T3 Code using the pairing URL.").pipe(
+  Effect.logInfo("Authentication required. Open XellCode using the pairing URL.").pipe(
     Effect.andThen(Console.log(`  pairingUrl: ${pairingUrl}`)),
   );
 

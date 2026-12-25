@@ -14,7 +14,6 @@ import * as SecretResolver from "../secrets/SecretResolver.ts";
 import * as SourceControlBuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import * as ServerSourceControlHost from "../sourceControl/ServerSourceControlHost.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as WorkflowAgentThreads from "../workflows/WorkflowAgentThreads.ts";
 import { agentMessageId, WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import { WorkflowForge, unavailable as unavailableForge } from "../workflows/WorkflowForge.ts";
@@ -87,7 +86,7 @@ import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import { layerVcsDriverRegistryWithGit } from "../vcs/testing/gitPluginTestLayer.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
@@ -178,15 +177,10 @@ const alternateInstanceId = ProviderInstanceId.make("codex_alternate");
 
 const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(NodeServices.layer));
 
-const layerGitVcsDriverTest = GitVcsDriver.layer.pipe(
-  Layer.provide(layerVcsProcess),
-  Layer.provide(NodeServices.layer),
-);
-
-const layerVcsDriverRegistryTest = VcsDriverRegistry.layer.pipe(
+const layerVcsDriverRegistryTest = layerVcsDriverRegistryWithGit().pipe(
   Layer.provide(layerVcsProcess),
   Layer.provide(layerServerConfig),
-  Layer.provide(NodeServices.layer),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
 const layerSourceControlProviderRegistryTest = SourceControlProviderRegistry.layer.pipe(
@@ -194,9 +188,8 @@ const layerSourceControlProviderRegistryTest = SourceControlProviderRegistry.lay
   Layer.provide(ServerSourceControlHost.layer),
   Layer.provide(layerVcsDriverRegistryTest),
   Layer.provide(layerVcsProcess),
-  Layer.provide(layerGitVcsDriverTest),
   Layer.provide(layerServerConfig),
-  Layer.provide(ServerSettings.layerTest()),
+  Layer.provide(ServerSettings.layerTest({ enabledVcsPlugins: { git: true } })),
   Layer.provide(FeatureFlags.layer),
   Layer.provide(FetchHttpClient.layer),
   Layer.provide(ProcessRunner.layer),
@@ -207,7 +200,6 @@ const layerSourceControlProviderRegistryTest = SourceControlProviderRegistry.lay
 const layerPlatformTest = Layer.mergeAll(
   layerProjectSetupScriptRunnerNoScript,
   layerSourceControlProviderRegistryTest,
-  layerGitVcsDriverTest,
   layerVcsDriverRegistryTest,
   layerProjectEnrichmentNoop,
   layerWorkspacePathsNoop,
@@ -217,7 +209,7 @@ const layerPlatformTest = Layer.mergeAll(
   ProjectCloneTracker.layer.pipe(
     Layer.provide(
       SourceControlRepositoryService.layer.pipe(
-        Layer.provide(layerGitVcsDriverTest),
+        Layer.provide(layerVcsDriverRegistryTest),
         Layer.provide(layerSourceControlProviderRegistryTest),
         Layer.provide(NodeServices.layer),
       ),
@@ -328,12 +320,10 @@ const layerTestProviderInstanceRegistry = Layer.merge(
 const layerProjectServiceTest = RuntimeLayer.layerProjectService.pipe(
   Layer.provide(layerProjectEnrichmentNoop),
   Layer.provide(layerWorkspacePathsNoop),
-  Layer.provide(layerGitVcsDriverTest),
 );
 
 const layerGitWorkflowTest = Layer.merge(
   GitWorkflow.layerGitOnly.pipe(
-    Layer.provide(layerGitVcsDriverTest),
     Layer.provide(layerVcsDriverRegistryTest),
     Layer.provide(NodeServices.layer),
   ),

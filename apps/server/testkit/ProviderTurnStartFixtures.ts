@@ -40,7 +40,8 @@ import * as PullRequestService from "../src/pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
 import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
-import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+import * as ServerVcsHost from "../src/vcs/ServerVcsHost.ts";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
 import * as VcsProjectConfig from "../src/vcs/VcsProjectConfig.ts";
@@ -69,7 +70,9 @@ const makeIsolatedSupport = (prefix: string) => {
   const layerConfig = ServerConfig.layerTest(process.cwd(), { prefix }).pipe(
     Layer.provide(NodeServices.layer),
   );
-  const layerSettings = ServerSettings.layerTest();
+  const layerSettings = ServerSettings.layerTest({
+    enabledVcsPlugins: { git: true },
+  });
   const layerPolicy = ManagedPolicy.layerTest();
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerBase = Layer.mergeAll(
@@ -82,14 +85,18 @@ const makeIsolatedSupport = (prefix: string) => {
   ).pipe(Layer.provideMerge(layerNode));
   const layerWorkspacePaths = WorkspacePaths.layer.pipe(Layer.provide(layerNode));
   const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(layerNode));
-  const layerGitVcsDriver = GitVcsDriver.layer.pipe(
+  const layerVcsHost = ServerVcsHost.layer.pipe(
     Layer.provide(layerVcsProcess),
-    Layer.provide(layerNode),
+    Layer.provide(layerBase),
+  );
+  const layerGitVcsDriver = GitVcsDriver.layer.pipe(
+    Layer.provide(layerVcsHost),
+    Layer.provide(layerBase),
   );
   const layerVcsRegistry = VcsDriverRegistry.layer.pipe(
     Layer.provide(VcsProjectConfig.layer),
     Layer.provide(layerVcsProcess),
-    Layer.provide(layerNode),
+    Layer.provide(layerBase),
   );
   const layerSourceControlRegistry = Layer.effect(
     SourceControlProviderRegistry.SourceControlProviderRegistry,
@@ -200,6 +207,7 @@ const makeIsolatedSupport = (prefix: string) => {
 
   return {
     layerConfig,
+    layerVcsRegistry,
     layerGitVcsDriver,
     layerVcsProcess,
     layerGitWorkflow,
@@ -223,6 +231,7 @@ export const layerRealGit = isolateMemoMap(
     Effect.sync(() => {
       const support = makeIsolatedSupport("t3-recreate-");
       return support.layerGitWorkflow.pipe(
+        Layer.provideMerge(support.layerVcsRegistry),
         Layer.provideMerge(support.layerGitVcsDriver),
         Layer.provideMerge(support.layerVcsProcess),
         Layer.provideMerge(support.layerConfig),

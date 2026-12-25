@@ -1021,6 +1021,10 @@ export interface ProjectionStoreV2Shape {
   >;
   /** Threads that are not deleted, archived ones included. */
   readonly countThreads: () => Effect.Effect<number, ProjectionStoreV2Error>;
+  /** Non-deleted threads' queued or active runs, optionally scoped to one project. */
+  readonly countActiveRuns: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly findWelcomeThreadId: (
     projectId: ProjectId,
   ) => Effect.Effect<ThreadId | null, ProjectionStoreV2Error>;
@@ -2565,7 +2569,7 @@ export function threadShellFromProjection(
         (left, right) =>
           DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
       )[0] ?? null;
-  // T3 Code's own idle compactions stay out of the shell unless they fail, so thread lists,
+  // XellCode's own idle compactions stay out of the shell unless they fail, so thread lists,
   // notifications and the relay keep presenting the user's last turn.
   const runs = projection.runs.filter((run) => !isSilentRunForShell(run, projection));
   const latestRun =
@@ -14651,6 +14655,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return rows[0]?.count ?? 0;
     }, Effect.mapError(shellSnapshotReadError));
 
+    const countActiveRuns = Effect.fn("ProjectionStore.countActiveRuns")(function* (
+      projectId?: ProjectId,
+    ) {
+      const rows =
+        projectId === undefined
+          ? yield* sql<{ readonly count: number }>`
+              SELECT COUNT(*) AS count
+              FROM orchestration_v2_projection_runs AS run
+                INDEXED BY orchestration_v2_projection_runs_recovery_idx
+              JOIN orchestration_v2_projection_threads AS thread
+                ON thread.thread_id = run.thread_id
+              WHERE run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                AND thread.deleted_at IS NULL
+            `
+          : yield* sql<{ readonly count: number }>`
+              SELECT COUNT(*) AS count
+              FROM orchestration_v2_projection_runs AS run
+                INDEXED BY orchestration_v2_projection_runs_recovery_idx
+              JOIN orchestration_v2_projection_threads AS thread
+                ON thread.thread_id = run.thread_id
+              WHERE run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                AND thread.deleted_at IS NULL
+                AND thread.project_id = ${projectId}
+            `;
+      return rows[0]?.count ?? 0;
+    }, Effect.mapError(shellSnapshotReadError));
+
     const findWelcomeThreadId = Effect.fn("ProjectionStore.findWelcomeThreadId")(function* (
       projectId: ProjectId,
     ) {
@@ -15063,6 +15094,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPendingHandoffSnapshot: readOnReader(getPendingHandoffSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
       countThreads: readOnReader(countThreads),
+      countActiveRuns: readOnReader(countActiveRuns),
       findWelcomeThreadId: readOnReader(findWelcomeThreadId),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listActiveThreads: readOnReader(listActiveThreads),

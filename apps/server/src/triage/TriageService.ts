@@ -14,7 +14,8 @@ import * as Semaphore from "effect/Semaphore";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { GitCommandError } from "@t3tools/contracts/git";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import { buildTriageAppPrompt, type TriageSourceClone } from "./triagePrompt.ts";
 import { triageSourceCacheDir, writeTriageSession } from "./triageSession.ts";
 
@@ -71,7 +72,7 @@ export const pickSourceRef = (lsRemoteOutput: string, version: string) => {
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
-  const git = yield* GitVcsDriver.GitVcsDriver;
+  const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const sourceDir = triageSourceCacheDir(config.baseDir, path);
@@ -82,7 +83,38 @@ const make = Effect.gen(function* () {
   const serverVersion = packageJson.version;
 
   const runGit = (operation: string, cwd: string, args: ReadonlyArray<string>, timeoutMs: number) =>
-    git.execute({ operation: `TriageService.${operation}`, cwd, args, timeoutMs, env: GIT_ENV });
+    vcsRegistry.get("git").pipe(
+      Effect.flatMap((driver) => {
+        if (!driver.remoteHostOps) {
+          return Effect.fail(
+            new GitCommandError({
+              operation: `TriageService.${operation}`,
+              command: "git",
+              cwd,
+              detail: "The Git VCS plugin does not expose remote command execution.",
+            }),
+          );
+        }
+        return driver.remoteHostOps.execute({
+          operation: `TriageService.${operation}`,
+          cwd,
+          args,
+          timeoutMs,
+          env: GIT_ENV,
+        });
+      }),
+      Effect.mapError((error) =>
+        error._tag === "GitCommandError"
+          ? error
+          : new GitCommandError({
+              operation: `TriageService.${operation}`,
+              command: "git",
+              cwd,
+              detail: error.message,
+              cause: error,
+            }),
+      ),
+    );
 
   // Clones outlive the request that started them: a fresh clone takes tens of
   // seconds, and the user is writing their description meanwhile.

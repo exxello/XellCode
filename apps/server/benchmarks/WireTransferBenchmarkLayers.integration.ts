@@ -108,8 +108,7 @@ import { layerTestAnalytics } from "../testkit/AnalyticsFixtures.ts";
 import * as TerminalManager from "../src/terminal/Manager.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
 import * as UsageLimitSources from "../src/usage/UsageLimitSources.ts";
-import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
-import * as VcsAutomaticFetchInterval from "../src/vcs/VcsAutomaticFetchInterval.ts";
+import { VcsAutomaticFetchInterval } from "@t3tools/vcs-core/server/VcsHost";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
 import * as VcsProjectConfig from "../src/vcs/VcsProjectConfig.ts";
@@ -268,7 +267,6 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
     ProjectStore.layer,
     IdAllocator.layer,
     HostPowerMonitor.layer,
-    GitVcsDriver.layer,
     PullRequestFilesViewed.layer,
     NativeTelemetryClient.layerTest({
       readHistory: () => Effect.succeed(input.telemetrySnapshots),
@@ -771,12 +769,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
     ThreadLaunchService.layer,
     layerThreadWorktreeRestore,
     VcsStatusBroadcaster.layer.pipe(
-      Layer.provide(
-        Layer.succeed(
-          VcsAutomaticFetchInterval.VcsAutomaticFetchInterval,
-          Effect.succeed(Duration.hours(1)),
-        ),
-      ),
+      Layer.provide(Layer.succeed(VcsAutomaticFetchInterval, Effect.succeed(Duration.hours(1)))),
     ),
   ).pipe(Layer.provideMerge(stageProjectDerived));
 }

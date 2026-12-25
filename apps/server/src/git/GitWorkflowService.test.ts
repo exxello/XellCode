@@ -13,16 +13,20 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+
 import * as ServerConfig from "../config.ts";
+import {
+  layerGitVcsDriver,
+  layerVcsDriverRegistryWithGit,
+} from "../vcs/testing/gitPluginTestLayer.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as GitWorkflowService from "./GitWorkflowService.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 
 const layerGitWorkflow = (platformLayer: Layer.Layer<never> = Layer.empty) =>
   GitWorkflowService.layerGitOnly.pipe(
-    Layer.provide(VcsDriverRegistry.layer),
-    Layer.provideMerge(GitVcsDriver.layer),
+    Layer.provide(layerVcsDriverRegistryWithGit()),
+    Layer.provideMerge(layerGitVcsDriver),
     Layer.provideMerge(VcsProcess.layer),
     Layer.provideMerge(
       ServerConfig.layerTest(process.cwd(), { prefix: "t3-git-workflow-" }).pipe(

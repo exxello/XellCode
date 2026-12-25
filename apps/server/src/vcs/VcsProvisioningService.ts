@@ -17,24 +17,6 @@ export class VcsProvisioningService extends Context.Service<
   }
 >()("t3/vcs/VcsProvisioningService") {}
 
-function resolveRequestedKind(
-  kind: VcsDriverKind | undefined,
-): Effect.Effect<VcsDriverKind, VcsUnsupportedOperationError> {
-  if (kind === undefined) {
-    return Effect.succeed("git");
-  }
-  if (kind === "unknown") {
-    return Effect.fail(
-      new VcsUnsupportedOperationError({
-        operation: "VcsProvisioningService.resolveRequestedKind",
-        kind,
-        detail: "A concrete VCS driver kind is required for repository provisioning.",
-      }),
-    );
-  }
-  return Effect.succeed(kind);
-}
-
 /** @public */
 export const make = Effect.gen(function* () {
   const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
@@ -42,9 +24,22 @@ export const make = Effect.gen(function* () {
   const initRepository: VcsProvisioningService["Service"]["initRepository"] = Effect.fn(
     "VcsProvisioningService.initRepository",
   )(function* (input) {
-    const kind = yield* resolveRequestedKind(input.kind);
-    const driver = yield* registry.get(kind);
-    return yield* driver.initRepository(input);
+    let kind: VcsDriverKind;
+    if (input.kind === undefined) {
+      kind = yield* registry.resolveDefaultProvisioningKind(input.cwd);
+    } else if (input.kind === "unknown") {
+      return yield* new VcsUnsupportedOperationError({
+        operation: "VcsProvisioningService.initRepository",
+        kind: input.kind,
+        detail: "A concrete VCS plugin kind is required for repository provisioning.",
+      });
+    } else {
+      kind = input.kind;
+    }
+
+    const driver = yield* registry.get(kind, { cwd: input.cwd });
+    yield* driver.initRepository({ ...input, kind });
+    yield* registry.invalidateCache;
   });
 
   return VcsProvisioningService.of({

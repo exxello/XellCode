@@ -65,7 +65,8 @@ import * as SourceControlProviderRegistry from "../src/sourceControl/SourceContr
 import * as SourceControlRepositoryService from "../src/sourceControl/SourceControlRepositoryService.ts";
 import * as TerminalManager from "../src/terminal/Manager.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
-import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+import * as ServerVcsHost from "../src/vcs/ServerVcsHost.ts";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
 import * as VcsProjectConfig from "../src/vcs/VcsProjectConfig.ts";
@@ -110,8 +111,10 @@ const layerFoundation = Layer.mergeAll(
   Scheduler.layer,
 );
 
-const layerVcsBase = Layer.mergeAll(GitVcsDriver.layer, VcsDriverRegistry.layer).pipe(
-  Layer.provideMerge(layerFoundation),
+const layerVcsHost = ServerVcsHost.layer.pipe(Layer.provideMerge(layerFoundation));
+
+const layerVcsBase = Layer.mergeAll(GitVcsDriver.layer, Layer.fresh(VcsDriverRegistry.layer)).pipe(
+  Layer.provideMerge(layerVcsHost),
 );
 
 const layerSourceControlDrivers = SourceControlBuiltInDrivers.layer.pipe(
@@ -217,9 +220,10 @@ export const makeMcpTestBaseLayer = (options?: {
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   const layerManagedPolicy = ManagedPolicy.layerTest(options?.managedPolicy);
-  const layerSettings = ServerSettings.layerTest(options?.settings).pipe(
-    Layer.provide(layerManagedPolicy),
-  );
+  const layerSettings = ServerSettings.layerTest({
+    enabledVcsPlugins: { git: true },
+    ...options?.settings,
+  }).pipe(Layer.provide(layerManagedPolicy));
   const layerThreads = ThreadManagementService.layer.pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
     Layer.provideMerge(Layer.mergeAll(layerOrchestrator, layerSettings, layerManagedPolicy)),

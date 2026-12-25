@@ -1,4 +1,4 @@
-import { isBinaryFormat } from "../vcs/binaryFormatDiff.ts";
+import { isBinaryFormat } from "@t3tools/vcs-core/server/binaryFormatDiff";
 
 export interface TurnDiffFileSummary {
   readonly path: string;

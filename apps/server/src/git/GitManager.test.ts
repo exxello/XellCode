@@ -59,10 +59,16 @@ import {
   fromRunner,
   decodeJsonReply,
 } from "@t3tools/provider-core/server/textGenerationOperations";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as GitVcsDriver from "@t3tools/vcs-git/server/GitVcsDriver";
+
+import * as ServerVcsHost from "../vcs/ServerVcsHost.ts";
+import {
+  layerGitVcsDriver,
+  layerVcsDriverRegistryWithGit,
+  makeVcsDriverRegistryFromGitDriver,
+} from "../vcs/testing/gitPluginTestLayer.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import * as VcsProjectConfig from "../vcs/VcsProjectConfig.ts";
 import * as GitWorkflowService from "./GitWorkflowService.ts";
 import {
   withGitCheckoutLease,
@@ -728,7 +734,13 @@ function makeManager(input?: {
     prefix: "t3-git-manager-test-",
   });
 
-  const layerServerSettings = ServerSettings.ServerSettingsService.layerTest(input?.serverSettings);
+  const layerServerSettings = ServerSettings.ServerSettingsService.layerTest({
+    ...input?.serverSettings,
+    enabledVcsPlugins: {
+      git: true,
+      ...input?.serverSettings?.enabledVcsPlugins,
+    },
+  });
 
   const gitCommands = input?.gitCommands;
   const gitSpawnGate = input?.gitSpawnGate;
@@ -763,28 +775,35 @@ function makeManager(input?: {
         }),
       ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)))
     : Layer.empty;
+  const layerVcsProcess = watchesGitSpawns
+    ? Layer.fresh(VcsProcess.layer).pipe(Layer.provide(layerGitDriverSpawner))
+    : VcsProcess.layer;
+  const baseGitVcsDriver = GitVcsDriver.layer.pipe(Layer.provide(ServerVcsHost.layer));
   const defaultBranchRead = input?.defaultBranchRead;
   const gitVcsDriver = defaultBranchRead
     ? Layer.effect(
         GitVcsDriver.GitVcsDriver,
-        GitVcsDriver.make.pipe(
-          Effect.map((service) =>
-            GitVcsDriver.GitVcsDriver.of({
-              ...service,
-              resolveDefaultBranchName: (cwd, remote) =>
-                service
-                  .resolveDefaultBranchName(cwd, remote)
-                  .pipe(Effect.tap(Deferred.succeed(defaultBranchRead, undefined))),
-            }),
-          ),
+        Effect.map(GitVcsDriver.GitVcsDriver, (service) =>
+          GitVcsDriver.GitVcsDriver.of({
+            ...service,
+            resolveDefaultBranchName: (cwd, remote) =>
+              service
+                .resolveDefaultBranchName(cwd, remote)
+                .pipe(Effect.tap(Deferred.succeed(defaultBranchRead, undefined))),
+          }),
         ),
-      )
-    : GitVcsDriver.layer;
+      ).pipe(Layer.provide(baseGitVcsDriver))
+    : baseGitVcsDriver;
   const layerVcsDriver = (watchesGitSpawns ? Layer.fresh(gitVcsDriver) : gitVcsDriver).pipe(
     Layer.provide(layerGitDriverSpawner),
-    Layer.provideMerge(VcsProcess.layer),
+    Layer.provideMerge(layerVcsProcess),
+    Layer.provideMerge(layerServerSettings),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     Layer.provideMerge(layerServerConfig),
+  );
+  const layerVcsRegistry = Layer.effect(
+    VcsDriverRegistry.VcsDriverRegistry,
+    Effect.map(GitVcsDriver.GitVcsDriver, makeVcsDriverRegistryFromGitDriver),
   );
   const layerSourceControlRegistry = Layer.effect(
     SourceControlProviderRegistry.SourceControlProviderRegistry,
@@ -841,6 +860,7 @@ function makeManager(input?: {
     layerServerSettings,
   ).pipe(
     Layer.provideMerge(layerSourceControlRegistry),
+    Layer.provideMerge(layerVcsRegistry),
     Layer.provideMerge(layerVcsDriver),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
@@ -864,7 +884,7 @@ function makeManager(input?: {
 const asThreadId = (threadId: string) => threadId as ThreadId;
 
 const layerGitManagerTest = layerGitFixtureTemplates.pipe(
-  Layer.provideMerge(GitVcsDriver.layer),
+  Layer.provideMerge(layerGitVcsDriver),
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-git-manager-test-" })),
   Layer.provideMerge(VcsProcess.layer),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -1406,7 +1426,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         branches,
         (branch) => manager.branchPullRequest({ cwd, branch }),
         { concurrency: "unbounded" },
-      ).pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true), Effect.forkChild);
+      ).pipe(Effect.provideService(VcsProcess.BackgroundVcsWork, true), Effect.forkChild);
       expect((yield* Queue.takeN(started, branches.length)).toSorted()).toEqual(branches);
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.join(sweep);
@@ -1500,13 +1520,13 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       // Let discovery finish its last Git read and join the pending status lookup.
       const lookup = yield* manager
         .branchPullRequest({ cwd, branch }, { confirmTerminal: false })
-        .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true), Effect.forkChild);
+        .pipe(Effect.provideService(VcsProcess.BackgroundVcsWork, true), Effect.forkChild);
       yield* Deferred.await(defaultBranchRead);
       const held = yield* Effect.forEach(
         blockers,
         (other) => manager.branchPullRequest({ cwd, branch: other }),
         { concurrency: "unbounded" },
-      ).pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true), Effect.forkChild);
+      ).pipe(Effect.provideService(VcsProcess.BackgroundVcsWork, true), Effect.forkChild);
       expect((yield* Queue.takeN(started, blockers.length)).toSorted()).toEqual(blockers);
       yield* Deferred.succeed(releaseStatus, undefined);
       expect((yield* Fiber.join(status))?.pr?.number).toBe(219);
@@ -2891,7 +2911,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const { manager } = yield* makeManager({ gitSpawnGate: gate });
         const workflow = yield* GitWorkflowService.make.pipe(
           Effect.provideService(GitManager.GitManager, manager),
-          Effect.provide(VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer))),
+          Effect.provide(layerVcsDriverRegistryWithGit()),
         );
 
         const events: string[] = [];
@@ -5183,22 +5203,30 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const mainCommit = (yield* runGit(repoDir, ["rev-parse", "main"])).stdout.trim();
         yield* runGit(repoDir, ["checkout", "main"]);
         const registry = yield* Layer.build(
-          VcsDriverRegistry.layer.pipe(
-            Layer.provide(VcsProjectConfig.layer),
-            Layer.provide(VcsProcess.layer),
-          ),
+          layerVcsDriverRegistryWithGit().pipe(Layer.provide(VcsProcess.layer)),
         );
         const handle = yield* Context.get(registry, VcsDriverRegistry.VcsDriverRegistry).resolve({
           cwd: repoDir,
         });
+        const events: string[] = [];
+        const instrumentedDriver: typeof handle.driver = {
+          ...handle.driver,
+          switchRef: (input) =>
+            Effect.sync(() => events.push("switch")).pipe(
+              Effect.andThen(handle.driver.switchRef(input)),
+            ),
+          createRef: (input) =>
+            Effect.sync(() => events.push("create-and-switch")).pipe(
+              Effect.andThen(handle.driver.createRef(input)),
+            ),
+        };
+        const instrumentedHandle = { ...handle, driver: instrumentedDriver };
         const resolvedHandle = {
-          ...handle,
+          ...instrumentedHandle,
           repository: { ...handle.repository, rootPath: `${handle.repository.rootPath}/.` },
         };
         const fileSystem = yield* FileSystem.FileSystem;
         const canonicalRoot = yield* fileSystem.realPath(resolvedHandle.repository.rootPath);
-        const git = yield* GitVcsDriver.GitVcsDriver;
-        const events: string[] = [];
         const workflows = yield* Effect.forEach([0, 1], () =>
           GitWorkflowService.make.pipe(
             // Cache the real filesystem result so startImmediately reaches lease acquisition.
@@ -5222,16 +5250,8 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             }),
             Effect.provideService(VcsDriverRegistry.VcsDriverRegistry, {
               ...Context.get(registry, VcsDriverRegistry.VcsDriverRegistry),
-              resolve: ({ cwd }) => Effect.succeed(cwd === repoDir ? handle : resolvedHandle),
-            }),
-            Effect.provideService(GitVcsDriver.GitVcsDriver, {
-              ...git,
-              switchRef: (input) =>
-                Effect.sync(() => events.push("switch")).pipe(Effect.andThen(git.switchRef(input))),
-              createRef: (input) =>
-                Effect.sync(() => events.push("create-and-switch")).pipe(
-                  Effect.andThen(git.createRef(input)),
-                ),
+              resolve: ({ cwd }) =>
+                Effect.succeed(cwd === repoDir ? instrumentedHandle : resolvedHandle),
             }),
           ),
         );

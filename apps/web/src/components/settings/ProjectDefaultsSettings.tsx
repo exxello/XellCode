@@ -1,4 +1,10 @@
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
+import {
+  BUILT_IN_VCS_DEFINITIONS,
+  isVcsPluginEnabled,
+  resolveEffectiveDefaultVcsPlugin,
+  toggleVcsPluginMap,
+} from "@t3tools/client-runtime/vcs-plugins";
 import type { WorktreeSubmodules } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -453,6 +459,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
         </>
       ) : (
         <>
+          {isProjectScope ? <ProjectVcsOverridesRows /> : null}
           {isProjectScope
             ? accountTargets.map((candidate) => (
                 <ProjectSourceControlAccountRow
@@ -639,5 +646,103 @@ export function WorktreeSubmodulesRow() {
         </Select>
       }
     />
+  );
+}
+
+function ProjectVcsOverridesRows() {
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixedEnabledPlugins = useScopedSettingsMixed(["enabledVcsPlugins"]);
+  const mixedDefaultVcs = useScopedSettingsMixed(["defaultVcsPlugin"]);
+  const enabledMap = settings.enabledVcsPlugins;
+  const enabledDefinitions = BUILT_IN_VCS_DEFINITIONS.filter((definition) =>
+    isVcsPluginEnabled(definition.kind, enabledMap, definition.defaultEnabled),
+  );
+  const effectiveDefault = resolveEffectiveDefaultVcsPlugin({
+    defaultVcsPlugin: settings.defaultVcsPlugin,
+    enabledVcsPlugins: enabledMap,
+  });
+
+  return (
+    <>
+      {BUILT_IN_VCS_DEFINITIONS.map((definition) => {
+        const enabled = isVcsPluginEnabled(definition.kind, enabledMap, definition.defaultEnabled);
+        return (
+          <SettingsRow
+            key={`project-vcs:${definition.kind}`}
+            serverScoped
+            settingKeys={["enabledVcsPlugins"]}
+            mixed={mixedEnabledPlugins}
+            title={gt`${{ label: definition.label }} plugin`}
+            description={definition.description}
+            control={
+              <Switch
+                aria-label={gt`Enable ${{ label: definition.label }} for this project`}
+                mixed={mixedEnabledPlugins}
+                checked={mixedEnabledPlugins ? false : enabled}
+                onCheckedChange={(checked) =>
+                  updateSettings({
+                    enabledVcsPlugins: toggleVcsPluginMap(enabledMap, definition.kind, checked),
+                  })
+                }
+              />
+            }
+          />
+        );
+      })}
+      <SettingsRow
+        serverScoped
+        settingKeys={["defaultVcsPlugin"]}
+        mixed={mixedDefaultVcs}
+        title={gt`Default version control`}
+        description={gt`Plugin used when initializing a new repository in this project.`}
+        resetAction={
+          settings.defaultVcsPlugin !== null ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset project default version control`}
+              onClick={() => updateSettings({ defaultVcsPlugin: null })}
+            />
+          ) : null
+        }
+        control={
+          <Select
+            value={mixedDefaultVcs ? null : (settings.defaultVcsPlugin ?? "auto")}
+            disabled={enabledDefinitions.length === 0}
+            onValueChange={(value) => {
+              if (!value) return;
+              updateSettings({ defaultVcsPlugin: value === "auto" ? null : value });
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Project default version control`}>
+              <SelectValue>
+                {(value: string | null) => {
+                  if (value === null) return gt({ context: "values differ across targets" })`Mixed`;
+                  if (value === "auto") {
+                    const effectiveLabel =
+                      BUILT_IN_VCS_DEFINITIONS.find((def) => def.kind === effectiveDefault)
+                        ?.label ?? effectiveDefault;
+                    return effectiveLabel
+                      ? gt`Automatic (${{ label: effectiveLabel }})`
+                      : gt`Automatic`;
+                  }
+                  return BUILT_IN_VCS_DEFINITIONS.find((def) => def.kind === value)?.label ?? value;
+                }}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem value="auto">
+                <T>Automatic</T>
+              </SelectItem>
+              {enabledDefinitions.map((definition) => (
+                <SelectItem key={definition.kind} value={definition.kind}>
+                  {definition.label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+    </>
   );
 }

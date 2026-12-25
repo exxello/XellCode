@@ -4,11 +4,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/pingdotgg/t3code",
+    "url": "https://github.com/exxello/XellCode",
     "directory": "apps/server"
   },
   "bin": {
-    "t3": "./dist/bin.mjs"
+    "t3": "./dist/bin.mjs",
+    "xellcode": "./dist/bin.mjs"
   },
   "files": [
     "dist"
@@ -67,6 +68,10 @@
     "@t3tools/source-control-github": "workspace:*",
     "@t3tools/source-control-gitlab": "workspace:*",
     "@t3tools/source-control-tanstack-source": "workspace:*",
+    "@t3tools/vcs-core": "workspace:*",
+    "@t3tools/vcs-git": "workspace:*",
+    "@t3tools/vcs-lore": "workspace:*",
+    "@t3tools/vcs-perforce": "workspace:*",
     "character-entities": "2.0.2",
     "character-entities-legacy": "3.0.0",
     "diff": "8.0.3",

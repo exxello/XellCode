@@ -884,17 +884,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("notification toast popup completion input approval failure")],
   },
   {
-    id: "telemetry",
-    title: msg("Telemetry"),
-    to: "/settings/general",
-    searchTerms: [
-      msg("Privacy & telemetry"),
-      msg(
-        "privacy analytics usage data tracking opt out diagnostics crash reports off minimal full",
-      ),
-    ],
-  },
-  {
     id: "language",
     title: msg("Language"),
     to: "/settings/general",
@@ -1443,7 +1432,7 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "pull-request-links-open-in-app",
-    title: msg("Open pull requests in T3 Code"),
+    title: msg("Open pull requests in XellCode"),
     to: "/settings/diffs",
     searchTerms: [
       `pr commit links ${SOURCE_CONTROL_HOST_LABELS} browser external click default pull request view panel`,
@@ -1494,6 +1483,7 @@ const SETTINGS_SEARCH_ITEMS = [
       msg("Source control providers"),
       msg("Version Control"),
       msg("Server environment"),
+      msg("lore epic perforce p4 streams shelve vcs plugin plugins git external modules"),
       `version control git ${SOURCE_CONTROL_HOST_TERMS} hosting integrations credentials scan server environment`,
     ],
   },
@@ -1735,7 +1725,7 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/connections",
     searchTerms: [
       msg(
-        "automatic machine environment resources cpu memory capacity preference weight shared projects",
+        "automatic machine environment resources cpu memory capacity active runs preference weight shared projects tailscale cluster spread",
       ),
     ],
   },
