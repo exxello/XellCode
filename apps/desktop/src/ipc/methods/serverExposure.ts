@@ -1,13 +1,17 @@
 import {
+  DesktopDiscoveredLanPeerSchema,
   DesktopDiscoveredTailscalePeerSchema,
   DesktopServerExposureModeSchema,
   DesktopServerExposureStateSchema,
 } from "@t3tools/contracts/ipc";
 import { AdvertisedEndpoint } from "@t3tools/contracts/remoteAccess";
+import { discoverLanPeers as scanLanPeers } from "@t3tools/shared/lanDiscovery";
 import { readTailscalePeers } from "@t3tools/tailscale";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 
+import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as DesktopLifecycle from "../../app/DesktopLifecycle.ts";
 import * as DesktopServerExposure from "../../backend/DesktopServerExposure.ts";
 import * as IpcChannels from "../channels.ts";
@@ -76,5 +80,23 @@ export const discoverTailscalePeers = DesktopIpc.makeIpcMethod({
   result: Schema.Array(DesktopDiscoveredTailscalePeerSchema),
   handler: Effect.fn("desktop.ipc.serverExposure.discoverTailscalePeers")(function* () {
     return yield* readTailscalePeers.pipe(Effect.orElseSucceed(() => []));
+  }),
+});
+
+export const discoverLanPeers = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.DISCOVER_LAN_PEERS_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Array(DesktopDiscoveredLanPeerSchema),
+  handler: Effect.fn("desktop.ipc.serverExposure.discoverLanPeers")(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const hostEnvironmentId = (yield* fileSystem
+      .readFileString(environment.path.join(environment.stateDir, "environment-id"))
+      .pipe(Effect.orElseSucceed(() => ""))).trim();
+    const excludeEnvironmentIds =
+      hostEnvironmentId.length > 0 ? new Set([hostEnvironmentId]) : undefined;
+    return yield* scanLanPeers(
+      excludeEnvironmentIds !== undefined ? { excludeEnvironmentIds } : {},
+    ).pipe(Effect.orElseSucceed(() => []));
   }),
 });

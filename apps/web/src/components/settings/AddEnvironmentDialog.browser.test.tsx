@@ -90,7 +90,7 @@ async function expectDefaultModeAfterReopen() {
   await expect.element(remoteCard()).toHaveAttribute("aria-pressed", "true");
   await expect.element(sshCard()).toHaveAttribute("aria-pressed", "false");
   await expect
-    .element(page.getByPlaceholder("http://100.x.x.x:3773 or pc.tailnet.ts.net"))
+    .element(page.getByPlaceholder("192.168.1.50:3773 or pc.tailnet.ts.net"))
     .toBeInTheDocument();
 }
 
@@ -111,24 +111,42 @@ describe("AddEnvironmentDialog", () => {
     expect(mocks.connectPairing.mock.calls[0]![0]).toMatchObject({ expectedEnvironmentId: vm });
   });
 
-  it("fills Host when clicking a discovered Tailscale machine", async () => {
-    using _bridge = setup({ discoverTailscalePeers: vi.fn(async () => []) });
+  it("fills Host when clicking a discovered local network or Tailscale machine", async () => {
+    using _bridge = setup({
+      discoverLanPeers: vi.fn(async () => []),
+      discoverTailscalePeers: vi.fn(async () => []),
+    });
     mocks.queryData = [
       {
-        id: "n1",
-        name: "main-pc",
-        dnsName: "main-pc.tailnet.ts.net",
-        ipv4: "100.80.1.5",
+        key: "lan:env-studio:192.168.1.50:3773",
+        name: "Studio PC",
+        source: "lan",
+        address: "http://192.168.1.50:3773",
         os: "windows",
         online: true,
+        environmentId: "env-studio",
+      },
+      {
+        key: "tailscale:n1",
+        name: "main-pc",
+        source: "tailscale",
+        address: "http://100.80.1.5:3773",
+        os: "windows",
+        online: true,
+        environmentId: null,
       },
     ];
     await using _screen = await render(<Owner />);
 
     await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await userEvent.click(page.getByRole("button", { name: /Studio PC/ }));
+    await expect
+      .element(page.getByPlaceholder("192.168.1.50:3773 or pc.tailnet.ts.net"))
+      .toHaveValue("http://192.168.1.50:3773");
+
     await userEvent.click(page.getByRole("button", { name: /main-pc/ }));
     await expect
-      .element(page.getByPlaceholder("http://100.x.x.x:3773 or pc.tailnet.ts.net"))
+      .element(page.getByPlaceholder("192.168.1.50:3773 or pc.tailnet.ts.net"))
       .toHaveValue("http://100.80.1.5:3773");
   });
 

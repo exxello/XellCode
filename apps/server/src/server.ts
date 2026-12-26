@@ -201,6 +201,7 @@ import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as HealthTelemetry from "./telemetry/HealthTelemetry.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
+import * as LanDiscoveryResponder from "./environment/LanDiscoveryResponder.ts";
 import * as PrivateNetworkListener from "./environment/PrivateNetworkListener.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as AuthHttp from "./auth/http.ts";
@@ -1015,6 +1016,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
       Layer.provide(layerCloudManagedEndpointRuntime.pipe(Layer.provide(ManagedPolicy.layer))),
     ),
   ),
+  Layer.provideMerge(LanDiscoveryResponder.layer.pipe(Layer.provide(layerServerEnvironment))),
   Layer.provideMerge(ServerLifecycleEvents.layer),
   Layer.provideMerge(
     Layer.effect(

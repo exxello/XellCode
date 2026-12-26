@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./discovered-network-peers": "./src/discoveredNetworkPeers.ts",
     "./vcs-plugins": "./src/vcsPlugins.ts",
     "./thread-message-jump": "./src/threadMessageJump.ts",
     "./html-render-citation": "./src/htmlRenderCitation.ts",

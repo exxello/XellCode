@@ -18,6 +18,7 @@ import {
   setLocalEnvironmentEnabled,
 } from "./methods/localEnvironment.ts";
 import {
+  discoverLanPeers,
   discoverTailscalePeers,
   getAdvertisedEndpoints,
   getServerExposureState,
@@ -167,6 +168,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(setTailscaleServeEnabled);
   yield* ipc.handle(getAdvertisedEndpoints);
   yield* ipc.handle(discoverTailscalePeers);
+  yield* ipc.handle(discoverLanPeers);
 
   yield* ipc.handle(getWslState);
   yield* ipc.handle(setWslBackendEnabled);
