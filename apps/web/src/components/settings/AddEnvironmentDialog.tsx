@@ -4,7 +4,11 @@ import { ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-re
 import { useAtomValue } from "@effect/atom-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
-import type { DesktopDiscoveredSshHost, DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
+import type {
+  DesktopDiscoveredSshHost,
+  DesktopDiscoveredTailscalePeer,
+  DesktopSshEnvironmentTarget,
+} from "@t3tools/contracts/ipc";
 import {
   RelayConnectionRegistration,
   RelayConnectionTarget,
@@ -47,6 +51,10 @@ import {
 } from "~/connection/onboarding";
 import { useEnvironmentQuery } from "~/state/query";
 import { desktopSshHostsStateAtom, filterDiscoveredSshHosts } from "~/state/desktopSshHosts";
+import {
+  desktopTailscalePeersStateAtom,
+  preferredTailscalePeerAddress,
+} from "~/state/desktopTailscalePeers";
 import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
 import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -67,6 +75,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const SSH_PROTOCOL_NAME = "SSH";
 const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
+const EMPTY_DISCOVERED_TAILSCALE_PEERS: ReadonlyArray<DesktopDiscoveredTailscalePeer> = [];
 // known_hosts can list one host on several ports. Its own bracketed form keeps an IPv6
 // host's port separate from the address; no portless known_hosts entry has that form.
 const sshHostSuggestionValue = (target: DesktopDiscoveredSshHost) =>
@@ -132,7 +141,7 @@ export function AddEnvironmentDialog({
   const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode === "ssh";
   const desktopSshHosts = useEnvironmentQuery(
     isSshDiscoveryActive ? desktopSshHostsStateAtom : null,
-    useMessages(),
+    m,
   );
   // The discovery atom is kept alive across dialog opens, so re-read SSH config
   // each time the SSH tab is shown; stale hosts stay visible while it refreshes.
@@ -141,6 +150,21 @@ export function AddEnvironmentDialog({
   useEffect(() => {
     if (isSshDiscoveryActive) refreshDesktopSshHosts();
   }, [isSshDiscoveryActive, refreshDesktopSshHosts]);
+  const isTailscaleDiscoveryActive =
+    desktopBridge?.discoverTailscalePeers !== undefined &&
+    open &&
+    savedBackendMode === "remote" &&
+    prefill === null;
+  const desktopTailscalePeers = useEnvironmentQuery(
+    isTailscaleDiscoveryActive ? desktopTailscalePeersStateAtom : null,
+    m,
+  );
+  const refreshDesktopTailscalePeers = desktopTailscalePeers.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- rereads Tailscale peers through the desktop bridge each time the Remote link tab is shown
+  useEffect(() => {
+    if (isTailscaleDiscoveryActive) refreshDesktopTailscalePeers();
+  }, [isTailscaleDiscoveryActive, refreshDesktopTailscalePeers]);
+  const discoveredTailscalePeers = desktopTailscalePeers.data ?? EMPTY_DISCOVERED_TAILSCALE_PEERS;
   const discoveredSshHosts = desktopSshHosts.data ?? EMPTY_DISCOVERED_SSH_HOSTS;
   const unsavedDiscoveredSshHosts = discoveredSshHosts.filter((target) => {
     const address = formatDesktopSshTarget(target);
@@ -438,7 +462,7 @@ export function AddEnvironmentDialog({
             dir="ltr"
             value={savedBackendHost}
             onChange={(event) => handleSavedBackendHostChange(event.target.value)}
-            placeholder="backend.example.com"
+            placeholder={gt`http://100.x.x.x:3773 or pc.tailnet.ts.net`}
             disabled={isAddingSavedBackend}
             spellCheck={false}
           />
@@ -457,11 +481,66 @@ export function AddEnvironmentDialog({
           />
         </label>
       </div>
-      <div>
-        <span className="mt-1 block text-2xs text-muted-foreground">
-          <T>Paste a full pairing URL here to fill both fields automatically.</T>
-        </span>
-      </div>
+      <p className="text-2xs leading-relaxed text-muted-foreground">
+        <T>
+          On the other PC, open <strong>Settings → Sharing &amp; access</strong>, turn on{" "}
+          <strong>Network access</strong> (or <strong>Tailscale HTTPS</strong>), and click{" "}
+          <strong>Create link</strong>. Paste the full pairing link into <strong>Host</strong> to
+          fill both fields automatically, or enter its IP/hostname and code.
+        </T>
+      </p>
+      {discoveredTailscalePeers.length > 0 && prefill === null ? (
+        <div className="space-y-1.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-xs font-medium text-foreground">
+              <T>Tailscale machines</T>
+            </span>
+            <span className="text-2xs text-muted-foreground">
+              <T>Select a machine to fill Host</T>
+            </span>
+          </div>
+          <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-border/60 p-1.5">
+            {discoveredTailscalePeers.map((peer) => {
+              const address = preferredTailscalePeerAddress(peer);
+              const isSelected = savedBackendHost.trim() === address;
+              return (
+                <button
+                  key={peer.id}
+                  type="button"
+                  disabled={isAddingSavedBackend}
+                  onClick={() => {
+                    onErrorChange(null);
+                    setSavedBackendHost(address);
+                  }}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-3 rounded-md px-2.5 py-1.5 text-left transition-colors",
+                    isSelected
+                      ? "bg-primary/10 text-foreground"
+                      : "text-foreground hover:bg-muted/50",
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        peer.online ? "bg-success" : "bg-muted-foreground/40",
+                      )}
+                    />
+                    <span className="truncate text-xs font-medium">{peer.name}</span>
+                    {peer.os ? (
+                      <span className="shrink-0 text-2xs text-muted-foreground">{peer.os}</span>
+                    ) : null}
+                  </span>
+                  <span className="shrink-0 font-mono text-2xs text-muted-foreground" dir="ltr">
+                    {address}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
   const relayRouteOffer =
@@ -707,7 +786,9 @@ export function AddEnvironmentDialog({
               {renderConnectionModeCard({
                 mode: "remote",
                 title: gt`Remote link`,
-                description: gt`Enter a backend host and pairing code.`,
+                description: desktopBridge
+                  ? gt`Paste a pairing link, pick a Tailscale PC, or enter a host and code.`
+                  : gt`Paste a pairing link or enter a host and pairing code.`,
                 icon: <ChevronsLeftRightEllipsisIcon aria-hidden className="size-4" />,
               })}
               {desktopBridge

@@ -3829,6 +3829,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   onOpenAddProject={openAddProjectCommandPalette}
                 />
               }
+              onAddProject={openAddProjectCommandPalette}
               onNewThread={handleNewThreadClick}
               newThreadDisabled={projects.length === 0}
               newThreadShortcutLabel={newThreadShortcutLabel}

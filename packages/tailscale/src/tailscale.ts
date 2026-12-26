@@ -364,6 +364,88 @@ export const readTailscaleExitNode = readTailscaleOutput("status", ["status", "-
   Effect.flatMap(parseTailscaleExitNode),
 );
 
+const TailscalePeersJson = Schema.Struct({
+  BackendState: Schema.optional(Schema.Unknown),
+  Peer: Schema.optional(
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        ID: Schema.optional(Schema.Unknown),
+        HostName: Schema.optional(Schema.Unknown),
+        DNSName: Schema.optional(Schema.Unknown),
+        OS: Schema.optional(Schema.Unknown),
+        TailscaleIPs: Schema.optional(Schema.Unknown),
+        Online: Schema.optional(Schema.Unknown),
+      }),
+    ),
+  ),
+});
+
+const decodeTailscalePeersJson = Schema.decodeEffect(Schema.fromJsonString(TailscalePeersJson));
+
+export interface TailscalePeer {
+  readonly id: string;
+  readonly name: string;
+  readonly dnsName: string | null;
+  readonly ipv4: string | null;
+  readonly os: string | null;
+  readonly online: boolean;
+}
+
+export const parseTailscalePeers = (
+  rawStatusJson: string,
+): Effect.Effect<readonly TailscalePeer[], TailscaleStatusParseError> =>
+  decodeTailscalePeersJson(rawStatusJson).pipe(
+    Effect.mapError((cause) => new TailscaleStatusParseError({ cause })),
+    Effect.map((parsed) => {
+      if (parsed.BackendState !== undefined && parsed.BackendState !== "Running") {
+        return [];
+      }
+      const peers: Array<TailscalePeer> = [];
+      for (const [peerKey, entry] of Object.entries(parsed.Peer ?? {})) {
+        const dnsNameRaw =
+          typeof entry.DNSName === "string" ? entry.DNSName.trim().replace(/\.$/u, "") : "";
+        const dnsName = dnsNameRaw.length > 0 ? dnsNameRaw : null;
+        if (dnsName?.toLowerCase().endsWith(".mullvad.ts.net")) {
+          continue;
+        }
+        const ipv4 = Array.isArray(entry.TailscaleIPs)
+          ? (entry.TailscaleIPs.find(
+              (ip): ip is string => typeof ip === "string" && isTailscaleIpv4Address(ip),
+            ) ?? null)
+          : null;
+        if (ipv4 === null && dnsName === null) {
+          continue;
+        }
+        const dnsLabel = dnsName?.split(".")[0]?.trim() ?? "";
+        const hostName = typeof entry.HostName === "string" ? entry.HostName.trim() : "";
+        const name = dnsLabel || hostName || ipv4 || dnsName!;
+        const id =
+          typeof entry.ID === "string" && entry.ID.trim().length > 0 ? entry.ID.trim() : peerKey;
+        const os =
+          typeof entry.OS === "string" && entry.OS.trim().length > 0 ? entry.OS.trim() : null;
+        peers.push({
+          id,
+          name,
+          dnsName,
+          ipv4,
+          os,
+          online: entry.Online === true,
+        });
+      }
+      peers.sort((left, right) => {
+        if (left.online !== right.online) return left.online ? -1 : 1;
+        const byName = left.name.toLowerCase().localeCompare(right.name.toLowerCase());
+        return byName !== 0 ? byName : left.id.localeCompare(right.id);
+      });
+      return peers;
+    }),
+  );
+
+export const readTailscalePeers = readTailscaleOutput("status", ["status", "--json"]).pipe(
+  Effect.flatMap(parseTailscalePeers),
+);
+
 const TailscalePrefsJson = Schema.Struct({
   RunSSH: Schema.optional(Schema.Unknown),
   WantRunning: Schema.optional(Schema.Unknown),

@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     AsyncResult.success(undefined),
   ),
   refresh: () => {},
+  queryData: [] as ReadonlyArray<unknown>,
 }));
 
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
@@ -29,8 +30,8 @@ vi.mock(import("~/connection/onboarding"), async (original) => ({
 }));
 vi.mock(import("~/state/query"), async (original) => ({
   ...(await original()),
-  useEnvironmentQuery: (() => ({
-    data: [],
+  useEnvironmentQuery: ((atom: unknown) => ({
+    data: atom === null ? null : mocks.queryData,
     isPending: false,
     error: null,
     refresh: mocks.refresh,
@@ -67,10 +68,11 @@ function Owner({ prefill = null }: { readonly prefill?: AddEnvironmentPrefill | 
   );
 }
 
-function setup() {
+function setup(bridge: Record<string, unknown> = {}) {
   mocks.connectSshEnvironment.mockClear();
   mocks.connectPairing.mockClear();
-  return stubGlobal("desktopBridge", {});
+  mocks.queryData = [];
+  return stubGlobal("desktopBridge", bridge);
 }
 
 const remoteCard = () => page.getByRole("button", { name: /Remote link/ });
@@ -87,7 +89,9 @@ async function expectDefaultModeAfterReopen() {
   await userEvent.click(page.getByRole("button", { name: "Add environment" }));
   await expect.element(remoteCard()).toHaveAttribute("aria-pressed", "true");
   await expect.element(sshCard()).toHaveAttribute("aria-pressed", "false");
-  await expect.element(page.getByPlaceholder("backend.example.com")).toBeInTheDocument();
+  await expect
+    .element(page.getByPlaceholder("http://100.x.x.x:3773 or pc.tailnet.ts.net"))
+    .toBeInTheDocument();
 }
 
 describe("AddEnvironmentDialog", () => {
@@ -105,6 +109,27 @@ describe("AddEnvironmentDialog", () => {
 
     await vi.waitFor(() => expect(mocks.connectPairing).toHaveBeenCalledOnce());
     expect(mocks.connectPairing.mock.calls[0]![0]).toMatchObject({ expectedEnvironmentId: vm });
+  });
+
+  it("fills Host when clicking a discovered Tailscale machine", async () => {
+    using _bridge = setup({ discoverTailscalePeers: vi.fn(async () => []) });
+    mocks.queryData = [
+      {
+        id: "n1",
+        name: "main-pc",
+        dnsName: "main-pc.tailnet.ts.net",
+        ipv4: "100.80.1.5",
+        os: "windows",
+        online: true,
+      },
+    ];
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await userEvent.click(page.getByRole("button", { name: /main-pc/ }));
+    await expect
+      .element(page.getByPlaceholder("http://100.x.x.x:3773 or pc.tailnet.ts.net"))
+      .toHaveValue("http://100.80.1.5:3773");
   });
 
   it("connects over SSH to a machine chosen elsewhere only if it answers as that machine", async () => {

@@ -41,7 +41,7 @@ import {
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
-import { configuredHostedAppUrl } from "../../hostedPairing";
+import { explicitHostedAppUrl } from "../../hostedPairing";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { Input } from "../ui/input";
 import { Checkbox } from "../ui/checkbox";
@@ -175,7 +175,7 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
   const [qrEndpointId, setQrEndpointId] = useState<string | null>(null);
   const qrPanelId = useId();
 
-  const hostedAppUrl = configuredHostedAppUrl();
+  const hostedAppUrl = explicitHostedAppUrl() ?? "";
   const currentOriginPairingUrl = credential
     ? resolveCurrentOriginPairingUrl(credential, window.location.href)
     : null;
@@ -293,8 +293,8 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
           ) : shareablePairingUrl === null ? (
             <p className="text-2xs text-muted-foreground/70">
               <T>
-                Copy the token and pair from another client using this backend&apos;s reachable
-                host.
+                Turn on Network access or Tailscale HTTPS below to get a shareable pairing link, or
+                copy this code and enter this machine&apos;s IP or Tailscale address.
               </T>
             </p>
           ) : null}

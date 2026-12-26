@@ -10,8 +10,13 @@ export interface HostedPairingRequest {
 
 export type HostedAppChannel = "latest" | "nightly";
 
+export function explicitHostedAppUrl(): string | null {
+  const configured = import.meta.env.VITE_HOSTED_APP_URL?.trim();
+  return configured && configured.length > 0 ? configured : null;
+}
+
 export function configuredHostedAppUrl(): string {
-  return import.meta.env.VITE_HOSTED_APP_URL?.trim() || DEFAULT_HOSTED_APP_URL;
+  return explicitHostedAppUrl() ?? DEFAULT_HOSTED_APP_URL;
 }
 
 function configuredBackendUrl(): string {

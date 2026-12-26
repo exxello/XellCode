@@ -6,8 +6,12 @@ const PAIRING_TOKEN_PARAM = "token";
 const HOSTED_PAIRING_HOST_PARAM = "host";
 const HOSTED_PAIRING_LABEL_PARAM = "label";
 const PAIRING_APP_LINK_PARAM = "pairingUrl";
-const APP_LINK_PROTOCOL = /^(?:xellcode|t3code)(?:-[a-z]+)?:$/;
+const APP_LINK_PROTOCOL = /^(?:xellcode|t3code|t3nitro)(?:-[a-z]+)?:$/;
 const SUPPORTED_REMOTE_BACKEND_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
+const EXPLICIT_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//;
+const IPV4_LITERAL_PATTERN = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+const BARE_IPV6_LITERAL_PATTERN = /^[0-9a-fA-F:]+$/;
+export const DEFAULT_REMOTE_SERVER_PORT = 3773;
 
 export const readHashParams = (url: URL): URLSearchParams =>
   new URLSearchParams(url.hash.startsWith("#") ? url.hash.slice(1) : url.hash);
@@ -76,6 +80,69 @@ export type RemotePairingTargetError = typeof RemotePairingTargetError.Type;
 const hasSupportedRemoteBackendProtocol = (url: URL): boolean =>
   SUPPORTED_REMOTE_BACKEND_PROTOCOLS.has(url.protocol);
 
+const isIpv4Literal = (hostname: string): boolean =>
+  IPV4_LITERAL_PATTERN.test(hostname) && hostname.split(".").every((octet) => Number(octet) <= 255);
+
+const isIpOrLocalhostHostname = (hostname: string): boolean => {
+  const normalized = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
+  if (normalized === "localhost" || normalized.endsWith(".localhost")) return true;
+  if (normalized.includes(":")) return true;
+  return isIpv4Literal(normalized);
+};
+
+const authorityHasExplicitPort = (authority: string): boolean => {
+  if (authority.startsWith("[")) {
+    const closeBracket = authority.indexOf("]");
+    if (closeBracket === -1) return false;
+    return /^:\d+$/.test(authority.slice(closeBracket + 1));
+  }
+  const colonIndex = authority.lastIndexOf(":");
+  if (colonIndex === -1 || authority.indexOf(":") !== colonIndex) return false;
+  return /^\d+$/.test(authority.slice(colonIndex + 1));
+};
+
+/**
+ * Adds a default scheme to schemeless host/URL inputs: IP literals and `localhost`
+ * default to `http://` (and port 3773 when entered bare without a port or path),
+ * while hostnames default to `https://`.
+ */
+export const normalizeRemoteUrlInput = (rawValue: string): string => {
+  const withoutLeadingSlashes = rawValue.trim().replace(/^\/+/, "");
+  if (!withoutLeadingSlashes || EXPLICIT_SCHEME_PATTERN.test(withoutLeadingSlashes)) {
+    return withoutLeadingSlashes;
+  }
+
+  const candidate =
+    !withoutLeadingSlashes.includes("/") &&
+    !withoutLeadingSlashes.includes("?") &&
+    !withoutLeadingSlashes.includes("#") &&
+    !withoutLeadingSlashes.startsWith("[") &&
+    BARE_IPV6_LITERAL_PATTERN.test(withoutLeadingSlashes) &&
+    withoutLeadingSlashes.indexOf(":") !== withoutLeadingSlashes.lastIndexOf(":")
+      ? `[${withoutLeadingSlashes}]`
+      : withoutLeadingSlashes;
+
+  try {
+    const parsed = new URL(`http://${candidate}`);
+    if (!isIpOrLocalhostHostname(parsed.hostname)) {
+      return `https://${candidate}`;
+    }
+    const authorityEnd = candidate.search(/[/?#]/);
+    const authority = authorityEnd === -1 ? candidate : candidate.slice(0, authorityEnd);
+    const hasPathOrParams = authorityEnd !== -1;
+    if (!hasPathOrParams && !authorityHasExplicitPort(authority)) {
+      parsed.port = String(DEFAULT_REMOTE_SERVER_PORT);
+      return parsed.toString();
+    }
+    return `http://${candidate}`;
+  } catch {
+    return `https://${candidate}`;
+  }
+};
+
 const normalizeRemoteBaseUrl = (
   rawValue: string,
   source: RemoteBackendUrlInvalidError["source"],
@@ -85,10 +152,7 @@ const normalizeRemoteBaseUrl = (
     throw new RemoteBackendUrlMissingError();
   }
 
-  const withoutLeadingSlashes = trimmed.replace(/^\/+/, "");
-  const normalizedInput = /^[a-zA-Z][a-zA-Z\d+-]*:\/\//.test(withoutLeadingSlashes)
-    ? withoutLeadingSlashes
-    : `https://${withoutLeadingSlashes}`;
+  const normalizedInput = normalizeRemoteUrlInput(trimmed);
   let url: URL;
   try {
     url = new URL(normalizedInput);

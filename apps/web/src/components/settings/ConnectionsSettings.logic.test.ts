@@ -2,8 +2,30 @@ import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import { describe, expect, it } from "vite-plus/test";
 import {
   isServerNetworkAccessible,
+  parsePairingUrlFields,
   resolveLocalVersionStatusLabel,
 } from "./ConnectionsSettings.logic";
+
+describe("parsePairingUrlFields", () => {
+  it("parses schemeless Tailscale IP, MagicDNS, and app-link pairing URLs", () => {
+    expect(parsePairingUrlFields("100.80.1.5:3773/pair#token=PAIR123")).toEqual({
+      host: "http://100.80.1.5:3773",
+      pairingCode: "PAIR123",
+    });
+    expect(parsePairingUrlFields("pc.tailnet.ts.net/pair#token=PAIR123")).toEqual({
+      host: "https://pc.tailnet.ts.net",
+      pairingCode: "PAIR123",
+    });
+    expect(
+      parsePairingUrlFields(
+        "xellcode://pair?pairingUrl=http%3A%2F%2F100.80.1.5%3A3773%2Fpair%23token%3DPAIR123",
+      ),
+    ).toEqual({
+      host: "http://100.80.1.5:3773",
+      pairingCode: "PAIR123",
+    });
+  });
+});
 
 describe("isServerNetworkAccessible", () => {
   const served = [{ kind: "tailnet", httpBaseUrl: "https://host.example.ts.net:8443/" }] as const;

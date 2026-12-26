@@ -430,6 +430,24 @@ export const DesktopDiscoveredSshHostSchema = Schema.Struct({
   source: DesktopSshHostSourceSchema,
 });
 
+export interface DesktopDiscoveredTailscalePeer {
+  readonly id: string;
+  readonly name: string;
+  readonly dnsName: string | null;
+  readonly ipv4: string | null;
+  readonly os: string | null;
+  readonly online: boolean;
+}
+
+export const DesktopDiscoveredTailscalePeerSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  dnsName: Schema.NullOr(Schema.String),
+  ipv4: Schema.NullOr(Schema.String),
+  os: Schema.NullOr(Schema.String),
+  online: Schema.Boolean,
+});
+
 export interface DesktopSshEnvironmentBootstrap {
   target: DesktopSshEnvironmentTarget;
   httpBaseUrl: string;
@@ -1245,6 +1263,7 @@ export interface DesktopBridge {
     readonly port?: number;
   }) => Promise<DesktopServerExposureState>;
   getAdvertisedEndpoints: () => Promise<readonly AdvertisedEndpoint[]>;
+  discoverTailscalePeers?: () => Promise<readonly DesktopDiscoveredTailscalePeer[]>;
   getWslState: () => Promise<DesktopWslState>;
   setWslBackendEnabled: (enabled: boolean) => Promise<DesktopWslState>;
   setWslDistro: (distro: string | null) => Promise<DesktopWslState>;

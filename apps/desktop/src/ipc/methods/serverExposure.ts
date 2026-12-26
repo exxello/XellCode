@@ -1,8 +1,10 @@
 import {
+  DesktopDiscoveredTailscalePeerSchema,
   DesktopServerExposureModeSchema,
   DesktopServerExposureStateSchema,
 } from "@t3tools/contracts/ipc";
 import { AdvertisedEndpoint } from "@t3tools/contracts/remoteAccess";
+import { readTailscalePeers } from "@t3tools/tailscale";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -65,5 +67,14 @@ export const getAdvertisedEndpoints = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.serverExposure.getAdvertisedEndpoints")(function* () {
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
     return yield* serverExposure.getAdvertisedEndpoints;
+  }),
+});
+
+export const discoverTailscalePeers = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.DISCOVER_TAILSCALE_PEERS_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Array(DesktopDiscoveredTailscalePeerSchema),
+  handler: Effect.fn("desktop.ipc.serverExposure.discoverTailscalePeers")(function* () {
+    return yield* readTailscalePeers.pipe(Effect.orElseSucceed(() => []));
   }),
 });

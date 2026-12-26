@@ -66,6 +66,74 @@ describe("remote", () => {
     });
   });
 
+  it("defaults schemeless IP and localhost hosts to HTTP and port 3773 when bare", () => {
+    expect(
+      resolveRemotePairingTarget({
+        host: "100.80.1.5",
+        pairingCode: "pairing-token",
+      }),
+    ).toEqual({
+      credential: "pairing-token",
+      httpBaseUrl: "http://100.80.1.5:3773/",
+      wsBaseUrl: "ws://100.80.1.5:3773/",
+    });
+
+    expect(
+      resolveRemotePairingTarget({
+        host: "192.168.1.50:4000",
+        pairingCode: "pairing-token",
+      }),
+    ).toEqual({
+      credential: "pairing-token",
+      httpBaseUrl: "http://192.168.1.50:4000/",
+      wsBaseUrl: "ws://192.168.1.50:4000/",
+    });
+
+    expect(
+      resolveRemotePairingTarget({
+        host: "192.168.1.50:80",
+        pairingCode: "pairing-token",
+      }),
+    ).toEqual({
+      credential: "pairing-token",
+      httpBaseUrl: "http://192.168.1.50/",
+      wsBaseUrl: "ws://192.168.1.50/",
+    });
+
+    expect(
+      resolveRemotePairingTarget({
+        host: "localhost",
+        pairingCode: "pairing-token",
+      }),
+    ).toEqual({
+      credential: "pairing-token",
+      httpBaseUrl: "http://localhost:3773/",
+      wsBaseUrl: "ws://localhost:3773/",
+    });
+
+    expect(
+      resolveRemotePairingTarget({
+        host: "fd7a:115c:a1e0::1",
+        pairingCode: "pairing-token",
+      }),
+    ).toEqual({
+      credential: "pairing-token",
+      httpBaseUrl: "http://[fd7a:115c:a1e0::1]:3773/",
+      wsBaseUrl: "ws://[fd7a:115c:a1e0::1]:3773/",
+    });
+
+    expect(
+      resolveRemotePairingTarget({
+        host: "desktop.tailnet.ts.net",
+        pairingCode: "pairing-token",
+      }),
+    ).toEqual({
+      credential: "pairing-token",
+      httpBaseUrl: "https://desktop.tailnet.ts.net/",
+      wsBaseUrl: "wss://desktop.tailnet.ts.net/",
+    });
+  });
+
   it("round-trips pairing urls through app links on every channel scheme", () => {
     const pairingUrl = "https://vps.example.com/pair#token=ABC123";
     const appLink = buildPairingAppLink(pairingUrl);
@@ -74,6 +142,7 @@ describe("remote", () => {
     expect(readPairingAppLink(appLink.replace("xellcode:", "xellcode-dev:"))).toBe(pairingUrl);
     expect(readPairingAppLink(appLink.replace("xellcode:", "t3code:"))).toBe(pairingUrl);
     expect(readPairingAppLink(appLink.replace("xellcode:", "t3code-dev:"))).toBe(pairingUrl);
+    expect(readPairingAppLink(appLink.replace("xellcode:", "t3nitro:"))).toBe(pairingUrl);
     expect(readPairingAppLink("xellcode://pair")).toBeNull();
     expect(readPairingAppLink(appLink.replace("//pair?", "//pair/other?"))).toBeNull();
     expect(

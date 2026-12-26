@@ -8,6 +8,9 @@ describe("buildPairingUrl", () => {
     expect(buildPairingUrl("192.168.1.100:3773", "pairing-token")).toBe(
       "http://192.168.1.100:3773/#token=pairing-token",
     );
+    expect(buildPairingUrl("100.80.1.5", "pairing-token")).toBe(
+      "http://100.80.1.5:3773/#token=pairing-token",
+    );
   });
 
   it("keeps HTTPS as the default for a schemeless hostname", () => {
@@ -32,16 +35,22 @@ describe("buildPairingUrl", () => {
 });
 
 describe("extractPairingUrlFromQrPayload", () => {
-  it.each(["t3code", "t3code-dev", "t3code-preview", "t3nitro", "t3nitro-dev"])(
-    "unwraps %s:// deep links that carry an encoded pairing url",
-    (scheme) => {
-      expect(
-        extractPairingUrlFromQrPayload(
-          `${scheme}://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dpairing-token`,
-        ),
-      ).toBe("https://remote.example.com/pair#token=pairing-token");
-    },
-  );
+  it.each([
+    "xellcode",
+    "xellcode-dev",
+    "xellcode-preview",
+    "t3code",
+    "t3code-dev",
+    "t3code-preview",
+    "t3nitro",
+    "t3nitro-dev",
+  ])("unwraps %s:// deep links that carry an encoded pairing url", (scheme) => {
+    expect(
+      extractPairingUrlFromQrPayload(
+        `${scheme}://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dpairing-token`,
+      ),
+    ).toBe("https://remote.example.com/pair#token=pairing-token");
+  });
 });
 
 describe("parsePairingUrl", () => {

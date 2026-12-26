@@ -17,6 +17,7 @@ import * as NetService from "@t3tools/shared/Net";
 import {
   ensureTailscaleServe,
   manageTailscaleServe,
+  parseTailscalePeers,
   parseTailscaleServeRootHolders,
   parseTailscaleServeRoutesTo,
   parseTailscaleStatus,
@@ -565,5 +566,92 @@ describe("tailscale", () => {
       assert.equal(state.currentRoot, "http://127.0.0.1:3773");
       yield* Scope.close(scope, Exit.void);
     }),
+  );
+
+  it.effect(
+    "parseTailscalePeers extracts reachable peers sorted online-first and skips Mullvad",
+    () =>
+      Effect.gen(function* () {
+        const peers = yield* parseTailscalePeers(
+          JSON.stringify({
+            BackendState: "Running",
+            Peer: {
+              k1: {
+                ID: "n1",
+                HostName: "WORKSTATION",
+                DNSName: "main-pc.tailnet.ts.net.",
+                OS: "windows",
+                TailscaleIPs: ["100.80.1.5", "fd7a:115c:a1e0::1"],
+                Online: true,
+              },
+              k2: {
+                ID: "n2",
+                HostName: "build-box",
+                DNSName: "build-box.tailnet.ts.net.",
+                OS: "linux",
+                TailscaleIPs: ["100.80.1.9"],
+                Online: false,
+              },
+              k3: {
+                ID: "n3",
+                HostName: "alpha-mac",
+                DNSName: "alpha-mac.tailnet.ts.net.",
+                OS: "macOS",
+                TailscaleIPs: ["100.80.1.2"],
+                Online: true,
+              },
+              k4: {
+                ID: "n4",
+                HostName: "us-nyc-wg-001",
+                DNSName: "us-nyc-wg-001.mullvad.ts.net.",
+                OS: "linux",
+                TailscaleIPs: ["100.64.0.10"],
+                Online: true,
+              },
+            },
+          }),
+        );
+        assert.deepEqual(peers, [
+          {
+            id: "n3",
+            name: "alpha-mac",
+            dnsName: "alpha-mac.tailnet.ts.net",
+            ipv4: "100.80.1.2",
+            os: "macOS",
+            online: true,
+          },
+          {
+            id: "n1",
+            name: "main-pc",
+            dnsName: "main-pc.tailnet.ts.net",
+            ipv4: "100.80.1.5",
+            os: "windows",
+            online: true,
+          },
+          {
+            id: "n2",
+            name: "build-box",
+            dnsName: "build-box.tailnet.ts.net",
+            ipv4: "100.80.1.9",
+            os: "linux",
+            online: false,
+          },
+        ]);
+
+        const stopped = yield* parseTailscalePeers(
+          JSON.stringify({
+            BackendState: "Stopped",
+            Peer: {
+              k1: {
+                ID: "n1",
+                HostName: "main-pc",
+                TailscaleIPs: ["100.80.1.5"],
+                Online: true,
+              },
+            },
+          }),
+        );
+        assert.deepEqual(stopped, []);
+      }),
   );
 });
