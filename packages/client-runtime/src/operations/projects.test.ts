@@ -9,7 +9,9 @@ import {
   getCloneDirectoryName,
   getCloneDirectoryPath,
   normalizePastedCloneUrl,
+  projectSupportsGitClone,
   resolveAddProjectEnvironment,
+  resolveAddProjectToMachineMode,
 } from "./projects.ts";
 import type { EnvironmentProject } from "../state/models.ts";
 
@@ -287,5 +289,110 @@ describe("resolveAddProjectEnvironment", () => {
     };
     expect(resolveAddProjectEnvironment([offline, connected], offline.environmentId)).toBeNull();
     expect(resolveAddProjectEnvironment([offline, connected], null)).toBe(connected);
+  });
+});
+
+describe("projectSupportsGitClone", () => {
+  it("allows Git SSH and HTTPS remotes while excluding Perforce, Lore, and local-only projects", () => {
+    expect(
+      projectSupportsGitClone({
+        repositoryIdentity: {
+          canonicalKey: "github.com/acme/repo",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://github.com/acme/repo.git",
+          },
+        },
+      }),
+    ).toBe(true);
+
+    expect(
+      projectSupportsGitClone({
+        repositoryIdentity: {
+          canonicalKey: "github.com/acme/repo",
+          vcsKind: "git",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "git@github.com:acme/repo.git",
+          },
+        },
+      }),
+    ).toBe(true);
+
+    expect(
+      projectSupportsGitClone({
+        repositoryIdentity: {
+          canonicalKey: "perforce/p4.local:1666/game",
+          vcsKind: "perforce",
+          locator: {
+            source: "git-remote",
+            remoteName: "perforce",
+            remoteUrl: "p4://p4.local:1666/game",
+          },
+        },
+      }),
+    ).toBe(false);
+
+    // Lore repositories can use HTTPS remotes in .lore/config.toml; vcsKind keeps them out of git clone.
+    expect(
+      projectSupportsGitClone({
+        repositoryIdentity: {
+          canonicalKey: "lore.studio.com/game/project",
+          vcsKind: "lore",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://lore.studio.com/game/project",
+          },
+        },
+      }),
+    ).toBe(false);
+
+    // Older servers omit vcsKind; Perforce/Lore canonical keys still opt out of git clone.
+    expect(
+      projectSupportsGitClone({
+        repositoryIdentity: {
+          canonicalKey: "perforce/p4.local:1666/game",
+          locator: {
+            source: "git-remote",
+            remoteName: "perforce",
+            remoteUrl: "https://p4.local:1666/game",
+          },
+        },
+      }),
+    ).toBe(false);
+
+    expect(projectSupportsGitClone({ repositoryIdentity: null })).toBe(false);
+    expect(projectSupportsGitClone(null)).toBe(false);
+  });
+});
+
+describe("resolveAddProjectToMachineMode", () => {
+  it("defaults to clone with switching when both are allowed, and existing otherwise", () => {
+    expect(resolveAddProjectToMachineMode({ canClone: true, canLinkExisting: true })).toEqual({
+      mode: "clone",
+      canSwitchMode: true,
+    });
+    expect(
+      resolveAddProjectToMachineMode({
+        canClone: true,
+        canLinkExisting: true,
+        preferredMode: "existing",
+      }),
+    ).toEqual({ mode: "existing", canSwitchMode: true });
+    expect(resolveAddProjectToMachineMode({ canClone: false, canLinkExisting: true })).toEqual({
+      mode: "existing",
+      canSwitchMode: false,
+    });
+    expect(resolveAddProjectToMachineMode({ canClone: true, canLinkExisting: false })).toEqual({
+      mode: "clone",
+      canSwitchMode: false,
+    });
+    expect(resolveAddProjectToMachineMode({ canClone: false, canLinkExisting: false })).toEqual({
+      mode: null,
+      canSwitchMode: false,
+    });
   });
 });

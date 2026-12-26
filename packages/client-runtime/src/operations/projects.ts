@@ -13,6 +13,7 @@ import {
   cloneUrlProtocol,
   cloneUrlRepositoryPath,
   isScpLikeCloneUrl,
+  withoutRemoteUrlCredentials,
   withoutScpQuery,
 } from "@t3tools/shared/cloneUrl";
 import {
@@ -487,4 +488,45 @@ export function buildProjectCreateCommand(input: {
       ? {}
       : { trackedFolders: input.trackedFolders }),
   };
+}
+
+export type AddProjectToMachineMode = "clone" | "existing";
+
+/**
+ * Only Git repositories with an SSH/HTTPS remote support `git clone` onto another machine.
+ * Perforce, Lore, other VCS plugins, and local-only folders link an existing checkout instead.
+ */
+export function projectSupportsGitClone(
+  project: Pick<EnvironmentProject, "repositoryIdentity"> | null | undefined,
+): boolean {
+  const identity = project?.repositoryIdentity;
+  if (!identity) return false;
+  if (identity.vcsKind !== undefined && identity.vcsKind !== "git") return false;
+  // Older servers omit `vcsKind`; keep Perforce and Lore out of Git clone by canonical key too.
+  const canonicalKey = identity.canonicalKey.toLowerCase();
+  if (canonicalKey.startsWith("perforce/") || canonicalKey.startsWith("lore/")) return false;
+  const remoteUrl = withoutRemoteUrlCredentials(
+    identity.origin?.remoteUrl ?? identity.locator.remoteUrl,
+  );
+  return cloneUrlProtocol(remoteUrl) !== null;
+}
+
+export function resolveAddProjectToMachineMode(input: {
+  readonly canClone: boolean;
+  readonly canLinkExisting: boolean;
+  readonly preferredMode?: AddProjectToMachineMode | null;
+}): {
+  readonly mode: AddProjectToMachineMode | null;
+  readonly canSwitchMode: boolean;
+} {
+  const { canClone, canLinkExisting, preferredMode } = input;
+  if (canClone && canLinkExisting) {
+    return {
+      mode: preferredMode === "existing" ? "existing" : "clone",
+      canSwitchMode: true,
+    };
+  }
+  if (canClone) return { mode: "clone", canSwitchMode: false };
+  if (canLinkExisting) return { mode: "existing", canSwitchMode: false };
+  return { mode: null, canSwitchMode: false };
 }

@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { inferProjectTitleFromPath } from "@t3tools/client-runtime/state/projects";
 import {
   executeAtomQuery,
   runAtomCommand,
@@ -55,9 +56,100 @@ export interface AddProjectToMachineInput {
   readonly files: ReadonlyArray<string>;
 }
 
+export interface LinkExistingProjectToMachineInput {
+  readonly source: { readonly environmentId: EnvironmentId; readonly cwd: string };
+  readonly target: { readonly environmentId: EnvironmentId; readonly label: string };
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly workspaceRoot: string;
+  readonly files: ReadonlyArray<string>;
+  readonly existingProject?: {
+    readonly id: ProjectId;
+    readonly workspaceRoot: string;
+  } | null;
+}
+
+type ReadSourceFileResult =
+  | { readonly relativePath: string; readonly contents: string }
+  | { readonly relativePath: string; readonly error: string };
+
 function failureMessage(result: Parameters<typeof squashAtomCommandFailure>[0], m: M): string {
   const error = squashAtomCommandFailure(result);
   return thrownErrorMessage(error, m) ?? m(msg("An error occurred."));
+}
+
+async function readSourceFiles(
+  source: { readonly environmentId: EnvironmentId; readonly cwd: string },
+  files: ReadonlyArray<string>,
+): Promise<ReadonlyArray<ReadSourceFileResult>> {
+  return Promise.all(
+    files.map(async (relativePath) => {
+      const result = await executeAtomQuery(
+        appAtomRegistry,
+        projectEnvironment.readFile({
+          environmentId: source.environmentId,
+          input: { cwd: source.cwd, relativePath },
+        }),
+        { label: "Read file to copy", reportFailure: false, refresh: true },
+      );
+      if (result._tag === "Failure")
+        return { relativePath, error: failureMessage(result, await getMessages()) };
+      if (result.value.truncated)
+        return { relativePath, error: (await getMessages())(msg("Too large to copy.")) };
+      return { relativePath, contents: withDecodedBom(result.value) };
+    }),
+  );
+}
+
+async function writeCopiedFiles(input: {
+  readonly target: { readonly environmentId: EnvironmentId; readonly label: string };
+  readonly cwd: string;
+  readonly subdirectory: string;
+  readonly copyKey: string;
+  readonly reads: ReadonlyArray<ReadSourceFileResult>;
+  readonly throwOnFailure: boolean;
+}) {
+  const failed: Array<string> = [];
+  for (const read of input.reads) {
+    if (!("contents" in read)) {
+      failed.push(`${read.relativePath}: ${read.error}`);
+      continue;
+    }
+    const written = await runAtomCommand(
+      appAtomRegistry,
+      projectEnvironment.writeFile,
+      {
+        environmentId: input.target.environmentId,
+        input: {
+          cwd: input.cwd,
+          relativePath: input.subdirectory
+            ? `${input.subdirectory}/${read.relativePath}`
+            : read.relativePath,
+          contents: read.contents,
+        },
+      },
+      { label: "Copy file to machine", reportFailure: false },
+    );
+    if (written._tag === "Failure")
+      failed.push(`${read.relativePath}: ${failureMessage(written, await getMessages())}`);
+  }
+  setFileCopy(
+    input.copyKey,
+    failed.length === 0
+      ? null
+      : {
+          phase: "failed",
+          title: msg`Could not copy ${plural(
+            { count: failed.length },
+            {
+              one: part`${{ count: failed.length }} file`,
+              other: part`${{ count: failed.length }} files`,
+            },
+          )} to ${{ target: input.target.label }}`,
+          failures: failed,
+        },
+  );
+  if (input.throwOnFailure && failed.length > 0) throw new Error(failed.join("\n"));
 }
 
 /**
@@ -107,7 +199,7 @@ export type ProjectFileCopy =
       readonly failures: ReadonlyArray<string>;
     };
 
-/** Ignored-file copies still owed to a cloned project, keyed by its scoped project key. */
+/** Ignored-file copies still owed to a project added to another machine, keyed by scoped project key. */
 const useFileCopies = create<{ copies: Readonly<Record<string, ProjectFileCopy>> }>(() => ({
   copies: {},
 }));
@@ -137,23 +229,7 @@ export async function addProjectToMachine(
   options?: { readonly waitUntilReady: true },
 ): Promise<ProjectId> {
   // Read first, so the copy reflects the files as they were when the user asked.
-  const reads = await Promise.all(
-    input.files.map(async (relativePath) => {
-      const result = await executeAtomQuery(
-        appAtomRegistry,
-        projectEnvironment.readFile({
-          environmentId: input.source.environmentId,
-          input: { cwd: input.source.cwd, relativePath },
-        }),
-        { label: "Read file to copy", reportFailure: false, refresh: true },
-      );
-      if (result._tag === "Failure")
-        return { relativePath, error: failureMessage(result, await getMessages()) };
-      if (result.value.truncated)
-        return { relativePath, error: (await getMessages())(msg("Too large to copy.")) };
-      return { relativePath, contents: withDecodedBom(result.value) };
-    }),
-  );
+  const reads = await readSourceFiles(input.source, input.files);
 
   const requestedRef = { environmentId: input.target.environmentId, projectId: input.projectId };
   const requestedKey = scopedProjectKey(requestedRef);
@@ -209,49 +285,75 @@ export async function addProjectToMachine(
         throw new Error(clone?.error ?? (await getMessages())(msg("Could not start the clone.")));
       return;
     }
-    const failed: Array<string> = [];
-    for (const read of reads) {
-      if (!("contents" in read)) {
-        failed.push(`${read.relativePath}: ${read.error}`);
-        continue;
-      }
-      const written = await runAtomCommand(
-        appAtomRegistry,
-        projectEnvironment.writeFile,
-        {
-          environmentId: input.target.environmentId,
-          input: {
-            cwd: started.value.cwd,
-            relativePath: input.subdirectory
-              ? `${input.subdirectory}/${read.relativePath}`
-              : read.relativePath,
-            contents: read.contents,
-          },
-        },
-        { label: "Copy file to machine", reportFailure: false },
-      );
-      if (written._tag === "Failure")
-        failed.push(`${read.relativePath}: ${failureMessage(written, await getMessages())}`);
-    }
-    setFileCopy(
+    await writeCopiedFiles({
+      target: input.target,
+      cwd: started.value.cwd,
+      subdirectory: input.subdirectory,
       copyKey,
-      failed.length === 0
-        ? null
-        : {
-            phase: "failed",
-            title: msg`Could not copy ${plural(
-              { count: failed.length },
-              {
-                one: part`${{ count: failed.length }} file`,
-                other: part`${{ count: failed.length }} files`,
-              },
-            )} to ${{ target: input.target.label }}`,
-            failures: failed,
-          },
-    );
-    if (options && failed.length > 0) throw new Error(failed.join("\n"));
+      reads,
+      throwOnFailure: options !== undefined,
+    });
   };
   if (options) await finish();
   else void finish();
   return projectId;
+}
+
+/**
+ * Registers an existing checkout (Perforce, Lore, Git, or plain folder) on another machine
+ * and optionally relays any selected ignored files into it.
+ */
+export async function linkExistingProjectToMachine(
+  input: LinkExistingProjectToMachineInput,
+  options?: { readonly waitUntilReady: true },
+): Promise<ProjectId> {
+  const reads = await readSourceFiles(input.source, input.files);
+
+  let targetProjectId: ProjectId;
+  let targetWorkspaceRoot: string;
+  if (input.existingProject) {
+    targetProjectId = input.existingProject.id;
+    targetWorkspaceRoot = input.existingProject.workspaceRoot;
+  } else {
+    const created = await runAtomCommand(
+      appAtomRegistry,
+      projectEnvironment.create,
+      {
+        environmentId: input.target.environmentId,
+        input: {
+          projectId: input.projectId,
+          title: input.title.trim() || inferProjectTitleFromPath(input.workspaceRoot),
+          workspaceRoot: input.workspaceRoot,
+          createWorkspaceRootIfMissing: false,
+          defaultModelSelection: null,
+        },
+      },
+      { label: "Add project to machine", reportFailure: false },
+    );
+    if (created._tag === "Failure") {
+      throw new Error(failureMessage(created, await getMessages()));
+    }
+    targetProjectId = created.value.id;
+    targetWorkspaceRoot = created.value.workspaceRoot;
+  }
+
+  if (reads.length === 0) return targetProjectId;
+
+  const copyKey = scopedProjectKey({
+    environmentId: input.target.environmentId,
+    projectId: targetProjectId,
+  });
+  setFileCopy(copyKey, { phase: "copying" });
+  const finish = () =>
+    writeCopiedFiles({
+      target: input.target,
+      cwd: targetWorkspaceRoot,
+      subdirectory: "",
+      copyKey,
+      reads,
+      throwOnFailure: options !== undefined,
+    });
+  if (options) await finish();
+  else void finish();
+  return targetProjectId;
 }

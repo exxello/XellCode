@@ -1,3 +1,4 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
 
@@ -5,10 +6,11 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
 import { useEnvironmentsWithScope } from "../../state/session";
+import { useAddProjectTargets } from "../../hooks/useAddProjectTargets";
 import { useProjectGroupUpdate, type ProjectGroupUpdate } from "../../hooks/useProjectGroupUpdate";
 import { useRemoveProjectMembers } from "../../hooks/useRemoveProjectMembers";
 import { Navigate, useLocation, useNavigate } from "@tanstack/react-router";
-import { InfoIcon, Trash2Icon } from "lucide-react";
+import { InfoIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 
@@ -23,6 +25,7 @@ import {
 } from "../../sidebarProjectGrouping";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { refreshProjectFaviconUrl } from "../../state/assets";
+import { openAddProjectToMachine } from "../AddProjectToMachineDialog";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -272,6 +275,7 @@ function ProjectDetail({
     group.memberProjects.find(
       (member) => environmentById.get(member.environmentId)?.serverConfig != null,
     ) ?? group.memberProjects[0]!;
+  const addMachineTargets = useAddProjectTargets(filePickerProject, allMembers);
   const removeProjectMembers = useRemoveProjectMembers();
   const projectNameEditedRef = useRef(false);
 
@@ -377,7 +381,26 @@ function ProjectDetail({
     </div>
   );
   const checkoutChoices = (
-    <SettingsSection title={gt`Checkouts`}>
+    <SettingsSection
+      title={gt`Checkouts`}
+      headerAction={
+        addMachineTargets.length > 0 ? (
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() =>
+              openAddProjectToMachine({
+                projectRef: scopeProjectRef(filePickerProject.environmentId, filePickerProject.id),
+                targetEnvironmentId: null,
+              })
+            }
+          >
+            <PlusIcon aria-hidden />
+            <T>Add to another machine</T>
+          </Button>
+        ) : undefined
+      }
+    >
       <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
         <T>
           Grouping rule decides how each checkout joins project groups in the sidebar. Changing it

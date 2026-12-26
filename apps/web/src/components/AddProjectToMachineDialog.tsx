@@ -3,11 +3,23 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useParams } from "@tanstack/react-router";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
+  type AddProjectToMachineMode,
+  findExistingAddProject,
   getAddProjectInitialQuery,
   getCloneDestinationPath,
   getCloneDirectoryPath,
   projectSubdirectory,
+  resolveAddProjectPath,
+  resolveAddProjectToMachineMode,
 } from "@t3tools/client-runtime/operations/projects";
+import {
+  filterFilesystemBrowseEntries,
+  getFilesystemBrowsePath,
+} from "@t3tools/client-runtime/state/filesystem";
+import {
+  ensureBrowseDirectoryPath,
+  getBrowseParentPath,
+} from "@t3tools/client-runtime/state/projects";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
@@ -19,7 +31,7 @@ import {
   cloneUrlProtocol,
   withoutRemoteUrlCredentials,
 } from "@t3tools/shared/cloneUrl";
-import { ArrowRightIcon } from "lucide-react";
+import { ArrowRightIcon, FolderIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { useMessages, T, useGT, Var, plural, part } from "gt-react";
 import { create } from "zustand";
@@ -33,16 +45,19 @@ import {
   COPYABLE_FILE_MAX_BYTES,
   addProjectToMachine,
   isDefaultCopiedFile,
+  linkExistingProjectToMachine,
 } from "../lib/addProjectToMachine";
 import { formatBytes } from "../lib/formatBytes";
 import { seedDraftModelSelection } from "../lib/seedDraftModelSelection";
-import { newProjectId } from "../lib/utils";
-import { readProject, subscribeProject, useProject } from "../state/entities";
+import { isWindowsPlatform, newProjectId } from "../lib/utils";
+import { readProject, subscribeProject, useProject, useProjects } from "../state/entities";
 import { useEnvironments } from "../state/environments";
+import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
 import { holdProjectCloneToasts, silenceProjectCloneToasts } from "../state/projectClones";
 import { projectEnvironment } from "../state/projects";
 import { useDebouncedValue } from "../state/queries";
 import { useEnvironmentQuery } from "../state/query";
+import { getEnvironmentBrowsePlatform } from "./CommandPalette.logic";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
@@ -62,6 +77,9 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./u
 import { Toggle, ToggleGroup } from "./ui/toggle-group";
 import { textDirection } from "~/textDirection";
 
+const EXISTING_FOLDER_BROWSE_LIMIT = 50;
+const EMPTY_FILE_SELECTION: ReadonlyMap<string, ProjectIgnoredFile> = new Map();
+
 interface AddProjectToMachineRequest {
   readonly projectRef: ScopedProjectRef;
   readonly targetEnvironmentId: EnvironmentId | null;
@@ -75,7 +93,7 @@ const useRequest = create<{ request: AddProjectToMachineRequest | null; session:
 
 let endRequestWithProject: (() => void) | null = null;
 
-/** Opens the dialog that clones a project onto another connected machine. */
+/** Opens the dialog that adds a project onto another connected machine (existing folder or Git clone). */
 export function openAddProjectToMachine(request: AddProjectToMachineRequest) {
   if (readProject(request.projectRef) === null) return;
   endRequestWithProject?.();
@@ -104,6 +122,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   const gt = useGT();
   const id = useId();
   const project = useProject(request.projectRef);
+  const allProjects = useProjects();
   const handleNewThread = useNewThreadHandler();
   const { draftId: routeDraftId } = useParams({ strict: false });
   const { environments } = useEnvironments();
@@ -119,6 +138,16 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     )[0] ?? null;
   const target = targets.find((t) => t.environmentId === targetId) ?? defaultTarget;
   const source = environments.find((env) => env.environmentId === request.projectRef.environmentId);
+
+  const [preferredMode, setPreferredMode] = useState<AddProjectToMachineMode | null>(null);
+  const { mode, canSwitchMode } = resolveAddProjectToMachineMode({
+    canClone: target?.canClone ?? false,
+    canLinkExisting: target?.canLinkExisting ?? false,
+    preferredMode,
+  });
+  const isCloneMode = mode === "clone";
+  const isExistingMode = mode === "existing";
+
   // An environment on an older version reports the remote URL as configured, login included.
   const sourceUrl = withoutRemoteUrlCredentials(
     project?.repositoryIdentity?.origin?.remoteUrl ??
@@ -132,18 +161,58 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     (protocol === "ssh" ? sshUrl : protocol === "https" ? httpsUrl : null) ?? sourceUrl;
 
   const targetEnvironment = environments.find((env) => env.environmentId === target?.environmentId);
-  const defaultPath = getCloneDestinationPath(
-    getAddProjectInitialQuery(targetEnvironment?.serverConfig?.settings.addProjectBaseDirectory),
-    getCloneDirectoryPath(
-      sourceUrl,
-      targetEnvironment?.serverConfig?.settings.ghqCloneLayout === true,
-    ),
+  const targetPlatform = getEnvironmentBrowsePlatform(
+    targetEnvironment?.serverConfig?.environment.platform.os,
   );
+  const targetBaseQuery = getAddProjectInitialQuery(
+    targetEnvironment?.serverConfig?.settings.addProjectBaseDirectory,
+  );
+  const defaultPath = isCloneMode
+    ? getCloneDestinationPath(
+        targetBaseQuery,
+        getCloneDirectoryPath(
+          sourceUrl,
+          targetEnvironment?.serverConfig?.settings.ghqCloneLayout === true,
+        ),
+      )
+    : targetBaseQuery;
   const [pathOverride, setPathOverride] = useState<string | null>(null);
   const destinationPath = pathOverride ?? defaultPath;
 
+  const browseAccess = useFilesystemReadAccess(
+    isExistingMode ? (target?.environmentId ?? null) : null,
+    m,
+  );
+  const browsePath = getFilesystemBrowsePath(
+    destinationPath,
+    targetPlatform,
+    isExistingMode && browseAccess.canReadFiles,
+  );
+  const browseQuery = useEnvironmentQuery(
+    isExistingMode && browsePath.isBrowsing && browsePath.directoryPath.length > 0 && target
+      ? filesystemEnvironment.browse({
+          environmentId: target.environmentId,
+          input: { partialPath: browsePath.directoryPath },
+        })
+      : null,
+  );
+  const { visibleEntries: visibleBrowseEntries } = filterFilesystemBrowseEntries(
+    browseQuery.data?.entries ?? [],
+    browsePath.filterQuery,
+  );
+  const browseParentPath = browsePath.canBrowseUp
+    ? browsePath.parentPath
+    : browseQuery.data?.parentPath
+      ? getBrowseParentPath(browseQuery.data.parentPath)
+      : null;
+  const hiddenBrowseCount = Math.max(0, visibleBrowseEntries.length - EXISTING_FOLDER_BROWSE_LIMIT);
+
   const capabilities = source?.serverConfig?.environment.capabilities;
-  const canListFiles = capabilities?.ignoredFileListing === true;
+  const isKnownNonGitVcs =
+    project?.repositoryIdentity?.vcsKind !== undefined &&
+    project.repositoryIdentity.vcsKind !== "git";
+  const canListFiles =
+    capabilities?.ignoredFileListing === true && (isCloneMode || !isKnownNonGitVcs);
   const canSearchFiles = canListFiles && capabilities?.ignoredFileSearch === true;
   const allIgnoredFiles = useEnvironmentQuery(
     project && canListFiles
@@ -168,7 +237,10 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   const files = ignoredFiles.data?.files ?? [];
   // Keyed by path with the file kept, so picks made under one search survive the next.
   const [selected, setSelected] = useState<ReadonlyMap<string, ProjectIgnoredFile> | null>(null);
-  const selectedFiles = selected ?? defaultSelection(allIgnoredFiles.data?.files ?? []);
+  // Existing checkouts keep their own local files unless the user explicitly checks copies.
+  const selectedFiles =
+    selected ??
+    (isCloneMode ? defaultSelection(allIgnoredFiles.data?.files ?? []) : EMPTY_FILE_SELECTION);
   const copyable = files.filter((file) => file.byteLength <= COPYABLE_FILE_MAX_BYTES);
   const allCopyableSelected = copyable.every((file) => selectedFiles.has(file.path));
   const atSelectionLimit = selectedFiles.size >= COPIED_FILES_MAX_COUNT;
@@ -176,16 +248,25 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     (total, file) => total + file.byteLength,
     0,
   );
+  const showIgnoredFilesSection =
+    canListFiles &&
+    (isCloneMode ||
+      searching ||
+      (allIgnoredFiles.data !== null && allIgnoredFiles.data.files.length > 0));
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // The project or every target can vanish while the dialog is open. Submitting
-  // before the file list loads would silently skip the default .env copies.
+  // The project or every target can vanish while the dialog is open. In clone mode,
+  // submitting before the file list loads would silently skip the default .env copies.
   const unavailable =
     project === null ||
     target === null ||
-    (canListFiles && allIgnoredFiles.data === null && allIgnoredFiles.error === null);
+    mode === null ||
+    (isCloneMode &&
+      canListFiles &&
+      allIgnoredFiles.data === null &&
+      allIgnoredFiles.error === null);
   const toggleFile = (file: ProjectIgnoredFile, checked: boolean) => {
     const next = new Map(selectedFiles);
     if (!checked) next.delete(file.path);
@@ -201,10 +282,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     setSelected(next);
   };
 
-  // Lands the user on the new machine right away; its composer shows the clone
-  // and holds sends until it finishes. A draft open on the source project moves
-  // over with whatever was typed in it.
-  const openClonedProject = (targetRef: ScopedProjectRef) => {
+  // Lands the user on the new machine right away; a draft open on the source
+  // project moves over with whatever was typed in it.
+  const openAddedProject = (targetRef: ScopedProjectRef) => {
     const drafts = useComposerDraftStore.getState();
     const draftId = routeDraftId as DraftId | undefined;
     const draft = draftId ? drafts.getDraftSession(draftId) : null;
@@ -228,11 +308,54 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   };
 
   const submit = async () => {
-    if (!project || !target || submitting) return;
+    if (!project || !target || !mode || submitting) return;
     if (destinationPath.trim().length === 0) {
       setError(gt`Choose a folder on the other machine.`);
       return;
     }
+    if (isExistingMode) {
+      const resolved = resolveAddProjectPath(
+        { rawPath: destinationPath, platform: targetPlatform },
+        m,
+      );
+      if (!resolved.ok) {
+        setError(resolved.error);
+        return;
+      }
+      setSubmitting(true);
+      setError(null);
+      const requestedId = newProjectId();
+      const existingProject = findExistingAddProject({
+        projects: allProjects,
+        environmentId: target.environmentId,
+        path: resolved.path,
+      });
+      try {
+        const projectId = await linkExistingProjectToMachine(
+          {
+            source: { environmentId: project.environmentId, cwd: project.workspaceRoot },
+            target: { environmentId: target.environmentId, label: target.label },
+            projectId: requestedId,
+            title: project.title,
+            workspaceRoot: resolved.path,
+            files: [...selectedFiles.keys()],
+            existingProject,
+          },
+          request.onReady ? { waitUntilReady: true } : undefined,
+        );
+        if (useRequest.getState().request === request) {
+          const targetRef = scopeProjectRef(target.environmentId, projectId);
+          close();
+          if (request.onReady) request.onReady(targetRef);
+          else openAddedProject(targetRef);
+        }
+      } catch (cause) {
+        setError(thrownErrorMessage(cause, m) ?? gt`Could not add the project.`);
+        setSubmitting(false);
+      }
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
     const requestedId = newProjectId();
@@ -263,7 +386,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
         if (request.onReady) request.onReady(targetRef);
         else {
           silenceProjectCloneToasts(targetRef);
-          openClonedProject(targetRef);
+          openAddedProject(targetRef);
         }
       }
     } catch (cause) {
@@ -272,6 +395,10 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     }
     releaseToastHold();
   };
+
+  const projectDisplayName = project?.repositoryIdentity?.displayName ?? project?.title;
+  const browseRowClassName =
+    "flex w-full cursor-pointer items-center gap-2 px-2.5 py-1.5 text-start text-sm outline-none hover:bg-muted/50 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring";
 
   return (
     <Dialog
@@ -293,10 +420,16 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
               <T>Add to another machine</T>
             </DialogTitle>
             <DialogDescription>
-              <T>
-                Clone <Var>{project?.repositoryIdentity?.displayName ?? project?.title}</Var> and
-                bring the local files git does not track.
-              </T>
+              {isCloneMode ? (
+                <T>
+                  Clone <Var>{projectDisplayName}</Var> and bring the local files git does not
+                  track.
+                </T>
+              ) : (
+                <T>
+                  Link an existing checkout of <Var>{projectDisplayName}</Var> on another machine.
+                </T>
+              )}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
@@ -316,23 +449,33 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                 </span>
               </div>
               <div className="flex w-28 flex-col items-center gap-0.5 text-muted-foreground text-xs">
-                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- git command name */}
-                <span>git clone</span>
+                {isCloneMode ? (
+                  <>
+                    {/* oxlint-disable-next-line t3code/no-untranslated-copy -- git command name */}
+                    <span>git clone</span>
+                  </>
+                ) : (
+                  <span>
+                    <T>existing folder</T>
+                  </span>
+                )}
                 <span className="flex w-full items-center">
                   <span className="h-px flex-1 bg-border" />
                   <ArrowRightIcon className="-ms-1 size-3.5" aria-hidden />
                 </span>
-                <span>
-                  {selectedFiles.size === 0
-                    ? gt`no files`
-                    : gt`${plural(
-                        { count: selectedFiles.size },
-                        {
-                          one: part`+ ${{ count: selectedFiles.size }} file`,
-                          other: part`+ ${{ count: selectedFiles.size }} files`,
-                        },
-                      )}`}
-                </span>
+                {isCloneMode || selectedFiles.size > 0 ? (
+                  <span>
+                    {selectedFiles.size === 0
+                      ? gt`no files`
+                      : gt`${plural(
+                          { count: selectedFiles.size },
+                          {
+                            one: part`+ ${{ count: selectedFiles.size }} file`,
+                            other: part`+ ${{ count: selectedFiles.size }} files`,
+                          },
+                        )}`}
+                  </span>
+                ) : null}
               </div>
               <div className="flex min-w-0 flex-col gap-1">
                 {targets.length > 1 ? (
@@ -341,6 +484,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                     onValueChange={(value) => {
                       if (!value) return;
                       setTargetId(value);
+                      setPathOverride(null);
                       setError(null);
                     }}
                     items={targets.map((t) => ({ value: t.environmentId, label: t.label }))}
@@ -381,27 +525,58 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
               </div>
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <Label>
-                <T>Clone over</T>
-              </Label>
-              {sshUrl && httpsUrl ? (
+            {canSwitchMode ? (
+              <div className="flex flex-col gap-1.5">
+                <Label>
+                  <T>How to add</T>
+                </Label>
                 <ToggleGroup
-                  aria-label={gt`Clone protocol`}
-                  value={protocol ? [protocol] : []}
+                  aria-label={gt`How to add the project`}
+                  value={mode ? [mode] : []}
                   onValueChange={(next) => {
                     const value = next[0];
-                    if (value !== "ssh" && value !== "https") return;
-                    setProtocol(value);
+                    if (value !== "clone" && value !== "existing") return;
+                    setPreferredMode(value);
+                    setPathOverride(null);
+                    setSelected(null);
                     setError(null);
                   }}
                 >
-                  <Toggle value="ssh">SSH</Toggle>
-                  <Toggle value="https">HTTPS</Toggle>
+                  <Toggle value="clone">
+                    <T>Clone with Git</T>
+                  </Toggle>
+                  <Toggle value="existing">
+                    <T>Use existing folder</T>
+                  </Toggle>
                 </ToggleGroup>
-              ) : null}
-              <span className="truncate font-mono text-muted-foreground text-xs">{remoteUrl}</span>
-            </div>
+              </div>
+            ) : null}
+
+            {isCloneMode ? (
+              <div className="flex flex-col gap-1.5">
+                <Label>
+                  <T>Clone over</T>
+                </Label>
+                {sshUrl && httpsUrl ? (
+                  <ToggleGroup
+                    aria-label={gt`Clone protocol`}
+                    value={protocol ? [protocol] : []}
+                    onValueChange={(next) => {
+                      const value = next[0];
+                      if (value !== "ssh" && value !== "https") return;
+                      setProtocol(value);
+                      setError(null);
+                    }}
+                  >
+                    <Toggle value="ssh">SSH</Toggle>
+                    <Toggle value="https">HTTPS</Toggle>
+                  </ToggleGroup>
+                ) : null}
+                <span className="truncate font-mono text-muted-foreground text-xs">
+                  {remoteUrl}
+                </span>
+              </div>
+            ) : null}
 
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={`${id}-path`}>
@@ -412,6 +587,14 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
               <Input
                 id={`${id}-path`}
                 dir="ltr"
+                font={isExistingMode ? "mono" : "default"}
+                {...(isExistingMode
+                  ? {
+                      placeholder: isWindowsPlatform(targetPlatform)
+                        ? gt`C:\\path\\to\\project`
+                        : gt`/path/to/project`,
+                    }
+                  : {})}
                 value={destinationPath}
                 onChange={(event) => {
                   setPathOverride(resolvePastedPath(destinationPath, event.target.value));
@@ -420,9 +603,70 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                 spellCheck={false}
                 autoComplete="off"
               />
+              {isExistingMode && target ? (
+                <div className="max-h-44 overflow-y-auto rounded-md border">
+                  {browseParentPath !== null ? (
+                    <button
+                      type="button"
+                      className={browseRowClassName}
+                      onClick={() => {
+                        setPathOverride(browseParentPath);
+                        setError(null);
+                      }}
+                    >
+                      <FolderIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                      <span>..</span>
+                    </button>
+                  ) : null}
+                  {visibleBrowseEntries.slice(0, EXISTING_FOLDER_BROWSE_LIMIT).map((entry) => (
+                    <button
+                      key={entry.fullPath}
+                      type="button"
+                      className={browseRowClassName}
+                      onClick={() => {
+                        setPathOverride(ensureBrowseDirectoryPath(entry.fullPath));
+                        setError(null);
+                      }}
+                    >
+                      <FolderIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                      <span className="min-w-0 truncate" dir={textDirection(entry.name)}>
+                        {entry.name}
+                      </span>
+                    </button>
+                  ))}
+                  {browseQuery.error ? (
+                    <p role="alert" className="px-2.5 py-1.5 text-xs text-muted-foreground">
+                      {browseQuery.error}
+                    </p>
+                  ) : browseAccess.isPending ||
+                    (browseQuery.isPending && browseQuery.data === null) ? (
+                    <p role="status" className="px-2.5 py-1.5 text-xs text-muted-foreground">
+                      <T>Loading folders…</T>
+                    </p>
+                  ) : !browseAccess.canReadFiles ? (
+                    <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
+                      <T>This connection cannot browse folders. Enter an absolute path.</T>
+                    </p>
+                  ) : hiddenBrowseCount > 0 ? (
+                    <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
+                      <T>
+                        <Var>{hiddenBrowseCount}</Var> more. Keep typing to narrow the list.
+                      </T>
+                    </p>
+                  ) : browseQuery.isSuccess && visibleBrowseEntries.length === 0 ? (
+                    <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
+                      {browsePath.filterQuery.length > 0 ? (
+                        <T>No matching subfolders.</T>
+                      ) : (
+                        <T>No subfolders here.</T>
+                      )}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
 
-            {canListFiles ? (
+            {showIgnoredFilesSection ? (
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center gap-2">
                   <Label className="flex-1">
@@ -456,7 +700,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                     maxLength={256}
                     onChange={(event) => setFileQuery(event.target.value)}
                     onKeyDown={(event) => {
-                      // Enter would otherwise submit the clone.
+                      // Enter would otherwise submit the form.
                       if (event.key === "Enter") event.preventDefault();
                       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                       if (event.key === "Escape" && (fileQuery || event.repeat)) {
@@ -512,10 +756,17 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                   </p>
                 ) : null}
                 <p className="text-muted-foreground text-xs">
-                  <T>
-                    Files are copied after the clone finishes. Folders git ignores whole, like
-                    node_modules, are left out.
-                  </T>
+                  {isCloneMode ? (
+                    <T>
+                      Files are copied after the clone finishes. Folders git ignores whole, like
+                      node_modules, are left out.
+                    </T>
+                  ) : (
+                    <T>
+                      Optional. Selected files are copied into the existing folder on the other
+                      machine.
+                    </T>
+                  )}
                 </p>
               </div>
             ) : null}
@@ -528,10 +779,16 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
             </Button>
             <Button type="submit" disabled={unavailable || submitting}>
               {submitting
-                ? gt`Starting…`
-                : target
-                  ? gt`Clone to ${{ machine: target.label }}`
-                  : gt`Clone to machine`}
+                ? isCloneMode
+                  ? gt`Starting…`
+                  : gt`Adding…`
+                : isCloneMode
+                  ? target
+                    ? gt`Clone to ${{ machine: target.label }}`
+                    : gt`Clone to machine`
+                  : target
+                    ? gt`Add on ${{ machine: target.label }}`
+                    : gt`Add on machine`}
             </Button>
           </DialogFooter>
         </form>

@@ -636,6 +636,7 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
               remoteUrl: direct.remoteUrl,
             },
             rootPath: direct.rootPath,
+            vcsKind: handle.kind,
             ...(direct.displayName ? { displayName: direct.displayName } : {}),
             ...(direct.owner ? { owner: direct.owner } : {}),
             ...(direct.name ? { name: direct.name } : {}),
@@ -652,14 +653,17 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
         return { handled: true as const, identity: null as RepositoryIdentity | null };
       }
       const remoteUrl = withoutRemoteUrlCredentials(primary.url);
-      const identity = buildRepositoryIdentity({
-        remoteName: primary.name,
-        remoteUrl,
-        keyUrl: remoteUrl,
-        originUrl: listed.remotes.find((r) => r.name === "origin")?.url,
-        originKeyUrl: listed.remotes.find((r) => r.name === "origin")?.url,
-        rootPath: handle.repository.rootPath,
-      });
+      const identity: RepositoryIdentity = {
+        ...buildRepositoryIdentity({
+          remoteName: primary.name,
+          remoteUrl,
+          keyUrl: remoteUrl,
+          originUrl: listed.remotes.find((r) => r.name === "origin")?.url,
+          originKeyUrl: listed.remotes.find((r) => r.name === "origin")?.url,
+          rootPath: handle.repository.rootPath,
+        }),
+        vcsKind: handle.kind,
+      };
       const refined = yield* refine(identity).pipe(Effect.orElseSucceed(() => identity));
       return { handled: true as const, identity: refined };
     }
