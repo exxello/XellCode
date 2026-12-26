@@ -20,9 +20,6 @@ const runtimeVersionPolicy =
 const personalTeamBundleIdentifier = repoEnv.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
-// Crash reporting and Expo Observe are permanently disabled in XellCode; `.invalid` never resolves (RFC 6761).
-const observeEndpointUrl = "https://observe.invalid";
-
 const fromRepoRoot = (relativePath: string) => `../../${relativePath}`;
 const androidAdaptiveForeground = "./assets/android-icon-foreground.png";
 
@@ -255,8 +252,12 @@ const config: ExpoConfig = {
   icon: variant.assets.appIcon,
   userInterfaceStyle: "automatic",
   updates: {
-    enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
-    url: "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
+    enabled:
+      repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0" &&
+      Boolean(repoEnv.T3CODE_MOBILE_UPDATES_URL?.trim()),
+    ...(repoEnv.T3CODE_MOBILE_UPDATES_URL?.trim()
+      ? { url: repoEnv.T3CODE_MOBILE_UPDATES_URL.trim() }
+      : {}),
     checkAutomatically: "ON_LOAD",
     fallbackToCacheTimeout: 0,
   },
@@ -517,9 +518,6 @@ const config: ExpoConfig = {
       tracesUrl: null,
       tracesDataset: null,
       tracesToken: null,
-    },
-    eas: {
-      observe: { endpointUrl: observeEndpointUrl },
     },
   },
   experiments: {
