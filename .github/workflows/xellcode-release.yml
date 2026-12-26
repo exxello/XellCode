@@ -286,6 +286,15 @@ jobs:
       resource_key: win32-arm64
       cli_archive: true
 
+  android_apk:
+    name: Mobile Android APK
+    needs: [prepare]
+    uses: ./.github/workflows/xellcode-android-apk.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.ref }}
+
   release:
     name: Publish GitHub Release
     needs:
@@ -298,6 +307,7 @@ jobs:
         desktop_linux_arm64,
         desktop_win_x64,
         desktop_win_arm64,
+        android_apk,
       ]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -329,13 +339,19 @@ jobs:
           merge-multiple: true
           path: release-assets
 
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mobile-android-apk
+          path: release-assets
+
       - name: Write CLI archive checksums
         shell: bash
         run: |
           set -euo pipefail
           cd release-assets
           shopt -s nullglob
-          archives=(t3-*.tar.gz t3-*.zip)
+          archives=(t3-*.tar.gz t3-*.zip XellCode-*.apk)
           if [[ ${#archives[@]} -eq 0 ]]; then
             echo "No CLI archives were produced." >&2
             exit 1
@@ -359,6 +375,7 @@ jobs:
             echo 'release-assets/*.AppImage'
             echo 'release-assets/*.deb'
             echo 'release-assets/*.exe'
+            echo 'release-assets/*.apk'
             if [[ "${{ needs.prepare.outputs.release_channel }}" != "preview" ]]; then
               echo 'release-assets/*.blockmap'
               echo 'release-assets/*.yml'

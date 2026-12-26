@@ -1,0 +1,223 @@
+name: XellCode Android APK
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Release version (for example 0.1.20)"
+        required: true
+        type: string
+      ref:
+        description: "Git ref or SHA to build"
+        required: true
+        type: string
+      architectures:
+        description: "Comma-separated Android ABIs"
+        required: false
+        default: "armeabi-v7a,arm64-v8a"
+        type: string
+    secrets:
+      XELLCODE_ANDROID_KEYSTORE_BASE64:
+        required: false
+      XELLCODE_ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      XELLCODE_ANDROID_KEY_ALIAS:
+        required: false
+      XELLCODE_ANDROID_KEY_PASSWORD:
+        required: false
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref or tag to build (defaults to current branch)"
+        required: false
+        default: ""
+        type: string
+      release_tag:
+        description: "Optional existing GitHub Release tag (for example v0.1.20) to attach the APK to"
+        required: false
+        default: ""
+        type: string
+      version:
+        description: "Override APK versionName (defaults to release_tag or apps/desktop/package.json)"
+        required: false
+        default: ""
+        type: string
+      architectures:
+        description: "Comma-separated Android ABIs"
+        required: false
+        default: "armeabi-v7a,arm64-v8a"
+        type: string
+
+concurrency:
+  group: xellcode-android-apk-${{ inputs.release_tag || inputs.version || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build_android_apk:
+    name: Build Android APK
+    if: github.repository != 'pingdotgg/t3code'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+      APP_VARIANT: production
+      T3CODE_MOBILE_UPDATES_ENABLED: "0"
+      EXPO_NO_GIT_STATUS: "1"
+      EXPO_NO_TELEMETRY: "1"
+      CI: "true"
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk/ndk/26.* || true
+          df -h
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - id: meta
+        name: Resolve Android release metadata
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_ARCHITECTURES: ${{ inputs.architectures }}
+        run: |
+          set -euo pipefail
+          raw_version="${INPUT_VERSION#v}"
+          if [[ -z "$raw_version" && -n "$INPUT_RELEASE_TAG" ]]; then
+            raw_version="${INPUT_RELEASE_TAG#v}"
+          fi
+          if [[ -z "$raw_version" ]]; then
+            raw_version="$(node -p 'JSON.parse(require("node:fs").readFileSync("apps/desktop/package.json", "utf8")).version')"
+          fi
+          if [[ ! "$raw_version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            echo "::error::Invalid version '$raw_version'; expected semver like 0.1.20"
+            exit 1
+          fi
+          major="${BASH_REMATCH[1]}"
+          minor="${BASH_REMATCH[2]}"
+          patch="${BASH_REMATCH[3]}"
+          version_code=$((10#$major * 1000000 + 10#$minor * 1000 + 10#$patch))
+          if (( version_code < 1 )); then
+            version_code=1
+          fi
+          arch="${INPUT_ARCHITECTURES:-armeabi-v7a,arm64-v8a}"
+          apk_name="XellCode-${raw_version}-android.apk"
+          {
+            echo "version=${raw_version}"
+            echo "version_code=${version_code}"
+            echo "architectures=${arch}"
+            echo "apk_name=${apk_name}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Building ${apk_name} (versionCode=${version_code}, ABIs=${arch})"
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+
+      - name: Setup Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Cache Gradle packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: xellcode-android-gradle-v1-${{ runner.os }}-${{ hashFiles('apps/mobile/package.json', 'pnpm-lock.yaml') }}
+          restore-keys: |
+            xellcode-android-gradle-v1-${{ runner.os }}-
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build
+
+      - name: Prebuild Android project
+        working-directory: apps/mobile
+        env:
+          T3CODE_MOBILE_VERSION: ${{ steps.meta.outputs.version }}
+          T3CODE_ANDROID_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          vp exec expo prebuild --clean --platform android --no-install
+
+      - name: Build release APK
+        working-directory: apps/mobile/android
+        env:
+          T3CODE_MOBILE_VERSION: ${{ steps.meta.outputs.version }}
+          T3CODE_ANDROID_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          ORG_GRADLE_PROJECT_reactNativeArchitectures: ${{ steps.meta.outputs.architectures }}
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease \
+            -x lintVitalAnalyzeRelease \
+            -x lintVitalRelease \
+            --no-daemon \
+            --max-workers=4 \
+            -PreactNativeArchitectures="${{ steps.meta.outputs.architectures }}"
+
+      - name: Prepare and sign APK
+        shell: bash
+        env:
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+          KEYSTORE_B64: ${{ secrets.XELLCODE_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.XELLCODE_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.XELLCODE_ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.XELLCODE_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          src_apk="apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -f "$src_apk" ]]; then
+            echo "::error::Expected APK not found at $src_apk"
+            ls -la apps/mobile/android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          mkdir -p android-release-assets
+          dest_apk="android-release-assets/${APK_NAME}"
+          cp "$src_apk" "$dest_apk"
+
+          # Optional custom release keystore signing; otherwise Gradle's deterministic keystore signs it.
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" && -n "$KEY_ALIAS" ]]; then
+            keystore_path="$RUNNER_TEMP/xellcode-release.keystore"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$keystore_path"
+            export EFFECTIVE_KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}"
+            build_tools_dir="$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)"
+            "${build_tools_dir}/apksigner" sign \
+              --ks "$keystore_path" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass "env:KEYSTORE_PASS" \
+              --key-pass "env:EFFECTIVE_KEY_PASS" \
+              "$dest_apk"
+            rm -f "$keystore_path"
+          fi
+
+          ls -lh "$dest_apk"
+          sha256sum "$dest_apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-android-apk
+          path: android-release-assets/*.apk
+          if-no-files-found: error
+
+      - name: Attach APK to existing GitHub Release
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" "android-release-assets/${APK_NAME}" --clobber
