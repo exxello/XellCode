@@ -179,5 +179,95 @@ describe("vcs-core", () => {
         }
       }),
     );
+
+    it.effect(
+      "skips default heavy directories, honors Windows ignore paths, copies unchanged refs, and enforces capture budgets",
+      () =>
+        Effect.gen(function* () {
+          const tmpRoot = yield* Effect.promise(() =>
+            NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-fs-cp-limits-")),
+          );
+          const repoDir = NodePath.join(tmpRoot, "repo");
+          const stateDir = NodePath.join(tmpRoot, "state");
+          yield* Effect.promise(async () => {
+            await NodeFSP.mkdir(NodePath.join(repoDir, "Binaries"), { recursive: true });
+            await NodeFSP.mkdir(NodePath.join(repoDir, "Saved", "Logs"), { recursive: true });
+            await NodeFSP.mkdir(NodePath.join(repoDir, "CustomOut"), { recursive: true });
+            await NodeFSP.writeFile(NodePath.join(repoDir, ".p4ignore"), "CustomOut\\\r\n", "utf8");
+            await NodeFSP.writeFile(NodePath.join(repoDir, "main.cpp"), "int main() {}\n", "utf8");
+            await NodeFSP.writeFile(NodePath.join(repoDir, "Binaries", "game.bin"), "bin", "utf8");
+            await NodeFSP.writeFile(
+              NodePath.join(repoDir, "CustomOut", "gen.txt"),
+              "generated",
+              "utf8",
+            );
+          });
+
+          try {
+            const checkpoints = makeFilesystemCheckpointOps({
+              stateDir,
+              metadataDirNames: [".p4config"],
+              ignoreFileNames: [".p4ignore"],
+            });
+            const ref0 = "refs/t3/orchestration-v2/checkpoints/t2/0" as CheckpointRef;
+            const ref1 = "refs/t3/orchestration-v2/checkpoints/t2/1" as CheckpointRef;
+
+            yield* checkpoints.captureCheckpoint({ cwd: repoDir, checkpointRef: ref0 });
+            const copied = yield* checkpoints.copyCheckpointRefIfUnchanged({
+              cwd: repoDir,
+              fromCheckpointRef: ref0,
+              toCheckpointRef: ref1,
+            });
+            assert.isTrue(copied);
+
+            // Restore must not delete files inside skipped heavy or Windows-ignored directories.
+            yield* checkpoints.restoreCheckpoint({ cwd: repoDir, checkpointRef: ref0 });
+            const binaryStillPresent = yield* Effect.promise(() =>
+              NodeFSP.access(NodePath.join(repoDir, "Binaries", "game.bin")).then(
+                () => true,
+                () => false,
+              ),
+            );
+            const customIgnoredStillPresent = yield* Effect.promise(() =>
+              NodeFSP.access(NodePath.join(repoDir, "CustomOut", "gen.txt")).then(
+                () => true,
+                () => false,
+              ),
+            );
+            assert.isTrue(binaryStillPresent);
+            assert.isTrue(customIgnoredStillPresent);
+
+            const cappedByFiles = makeFilesystemCheckpointOps({
+              stateDir,
+              metadataDirNames: [".p4config"],
+              ignoreFileNames: [".p4ignore"],
+              maxCaptureFiles: 1,
+            });
+            const fileLimitResult = yield* Effect.result(
+              cappedByFiles.captureCheckpoint({ cwd: repoDir, checkpointRef: ref0 }),
+            );
+            assert.strictEqual(fileLimitResult._tag, "Failure");
+            if (fileLimitResult._tag === "Failure") {
+              assert.strictEqual(fileLimitResult.failure._tag, "VcsProcessTimeoutError");
+            }
+
+            const cappedByBytes = makeFilesystemCheckpointOps({
+              stateDir: NodePath.join(tmpRoot, "state-bytes"),
+              metadataDirNames: [".p4config"],
+              ignoreFileNames: [".p4ignore"],
+              maxCaptureNewBlobBytes: 4,
+            });
+            const byteLimitResult = yield* Effect.result(
+              cappedByBytes.captureCheckpoint({ cwd: repoDir, checkpointRef: ref0 }),
+            );
+            assert.strictEqual(byteLimitResult._tag, "Failure");
+            if (byteLimitResult._tag === "Failure") {
+              assert.strictEqual(byteLimitResult.failure._tag, "VcsProcessTimeoutError");
+            }
+          } finally {
+            yield* Effect.promise(() => NodeFSP.rm(tmpRoot, { recursive: true, force: true }));
+          }
+        }),
+    );
   });
 });

@@ -525,3 +525,42 @@ it.effect("copies the baseline of a repository whose uncommitted work a turn lef
     }).pipe(Effect.provide(layerTest));
   }),
 );
+
+it.effect("bounds a hung post-turn capture and releases the workspace lock", () =>
+  Effect.gen(function* () {
+    const scope = scopeFor("hung-post-turn", "/repo/hung");
+    const started = yield* Deferred.make<void>();
+    const layerTest = CheckpointService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerNoTrackedFolders,
+          checkpointStoreTestLayer({
+            isGitRepository: () => Effect.succeed(true),
+            captureCheckpoint: () =>
+              Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+          }),
+        ),
+      ),
+      Layer.provideMerge(NodeCrypto.layer),
+    );
+
+    yield* Effect.gen(function* () {
+      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+      const postTurn = yield* checkpoints
+        .capture({
+          scope,
+          ordinalWithinScope: 1,
+          runId: scope.runId!,
+          nodeId: scope.nodeId!,
+          appRunOrdinal: 1,
+          capturedAt: scope.createdAt,
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("45 seconds");
+      const captured = yield* Fiber.join(postTurn);
+      assert.strictEqual(captured.status, "error");
+    }).pipe(Effect.provide(layerTest));
+  }),
+);

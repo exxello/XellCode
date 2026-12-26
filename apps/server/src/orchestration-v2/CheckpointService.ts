@@ -44,6 +44,8 @@ const ROOT_CHECKPOINT_SCOPE_NAME = "root";
 // The provider turn waits on the baseline, so a workspace too slow for this starts without one.
 // It bounds a copy and the snapshot each; waiting on the lock lets a capture finish the same ref.
 const BASELINE_CAPTURE_BUDGET = "5 seconds";
+// Git's staging timeout is 30s; this ensures non-Git VCS drivers cannot hold a thread lane or workspace lock forever.
+const POST_TURN_CAPTURE_BUDGET = "45 seconds";
 // Git processes are already capped server-wide; this keeps one thread from taking every slot.
 const REPOSITORY_SCOPE_CONCURRENCY = 6;
 
@@ -471,7 +473,9 @@ export const layer: Layer.Layer<
         const bounded: Effect.Effect<
           CheckpointStore.CheckpointRange | null,
           CheckpointStoreError | Cause.TimeoutError
-        > = baseline ? capture.pipe(Effect.timeout(BASELINE_CAPTURE_BUDGET)) : capture;
+        > = capture.pipe(
+          Effect.timeout(baseline ? BASELINE_CAPTURE_BUDGET : POST_TURN_CAPTURE_BUDGET),
+        );
         return yield* bounded.pipe(
           Effect.tap(() =>
             Effect.gen(function* () {
@@ -647,11 +651,13 @@ export const layer: Layer.Layer<
             });
             if (yield* FiberMap.has(preparations, cwd)) return;
             if (!(yield* checkpointStore.hasCheckpointRef({ cwd, checkpointRef }))) {
-              yield* checkpointStore.captureCheckpoint({
-                cwd,
-                checkpointRef,
-                ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
-              });
+              yield* checkpointStore
+                .captureCheckpoint({
+                  cwd,
+                  checkpointRef,
+                  ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
+                })
+                .pipe(Effect.timeout(BASELINE_CAPTURE_BUDGET));
               yield* Cache.invalidate(preparationAttempts, cwd);
             }
           }

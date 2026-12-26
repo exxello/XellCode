@@ -36,6 +36,7 @@ import {
 } from "@t3tools/contracts/vcs";
 import { makeFilesystemCheckpointOps } from "@t3tools/vcs-core/server/FilesystemCheckpointOps";
 import {
+  DEFAULT_CHECKPOINT_IGNORED_DIR_NAMES,
   isPathIgnored,
   loadIgnoreRulesForRoot,
   walkWorkspaceFiles,
@@ -181,8 +182,30 @@ interface ResolvedPerforceContext {
   readonly depot: string | null;
 }
 
+function resolvePerforceIgnoreFileNames(
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<string> {
+  const names = new Set<string>([
+    ...perforceVcsDefinition.ignoreFileNames,
+    ".p4ignore.txt",
+    "p4ignore.txt",
+  ]);
+  const rawEnv = env.P4IGNORE ?? env.p4ignore;
+  if (rawEnv) {
+    const splitter = NodePath.delimiter === ";" ? /[;,]/ : /[;,:]/;
+    for (const part of rawEnv.split(splitter)) {
+      const trimmed = part.trim();
+      if (trimmed.length === 0) continue;
+      const base = NodePath.win32.basename(trimmed);
+      if (base.length > 0) names.add(base);
+    }
+  }
+  return [...names];
+}
+
 export const makePerforceVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
   const vcsHost = yield* VcsHost.VcsHost;
+  const ignoreFileNames = resolvePerforceIgnoreFileNames(vcsHost.env);
 
   const liveFreshness = Effect.map(DateTime.now, (observedAt) => ({
     source: "live-local" as const,
@@ -365,9 +388,7 @@ export const makePerforceVcsDriver = Effect.fn("PerforceVcsDriver.make")(functio
   )(function* (cwd, relativePaths) {
     const ctx = yield* resolveContext(cwd);
     const root = ctx?.rootPath ?? cwd;
-    const rules = yield* Effect.promise(() =>
-      loadIgnoreRulesForRoot(root, perforceVcsDefinition.ignoreFileNames),
-    );
+    const rules = yield* Effect.promise(() => loadIgnoreRulesForRoot(root, ignoreFileNames));
     return relativePaths.filter((relPath) => !isPathIgnored(relPath, false, rules));
   });
 
@@ -376,11 +397,13 @@ export const makePerforceVcsDriver = Effect.fn("PerforceVcsDriver.make")(functio
   )(function* (cwd) {
     const ctx = yield* resolveContext(cwd);
     const root = ctx?.rootPath ?? cwd;
-    const walked = yield* Effect.promise(() =>
+    const walked = yield* Effect.promise((signal) =>
       walkWorkspaceFiles({
         rootDir: root,
         metadataDirNames: perforceVcsDefinition.metadataDirNames,
-        ignoreFileNames: perforceVcsDefinition.ignoreFileNames,
+        ignoreFileNames,
+        defaultIgnoredDirNames: DEFAULT_CHECKPOINT_IGNORED_DIR_NAMES,
+        signal,
       }),
     );
     return {
@@ -436,9 +459,11 @@ export const makePerforceVcsDriver = Effect.fn("PerforceVcsDriver.make")(functio
       [
         runP4("PerforceVcsDriver.opened", cwd, ["-ztag", "opened", "..."], {
           allowNonZeroExit: true,
+          timeoutMs: 15_000,
         }).pipe(Effect.orElseSucceed(() => null)),
         runP4("PerforceVcsDriver.status", cwd, ["-ztag", "status"], {
           allowNonZeroExit: true,
+          timeoutMs: 15_000,
         }).pipe(Effect.orElseSucceed(() => null)),
       ],
       { concurrency: "unbounded" },
@@ -1250,7 +1275,7 @@ export const makePerforceVcsDriver = Effect.fn("PerforceVcsDriver.make")(functio
   const checkpoints = makeFilesystemCheckpointOps({
     stateDir: vcsHost.config.stateDir,
     metadataDirNames: perforceVcsDefinition.metadataDirNames,
-    ignoreFileNames: perforceVcsDefinition.ignoreFileNames,
+    ignoreFileNames,
     readCurrentHead: (cwd) =>
       resolveContext(cwd).pipe(
         Effect.map((ctx) => ctx?.stream ?? ctx?.info.clientName ?? null),

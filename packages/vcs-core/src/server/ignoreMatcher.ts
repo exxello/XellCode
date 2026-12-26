@@ -53,13 +53,34 @@ function globToRegexSource(pattern: string): string {
   return out;
 }
 
+export const DEFAULT_CHECKPOINT_IGNORED_DIR_NAMES: ReadonlyArray<string> = [
+  ".git",
+  ".hg",
+  ".svn",
+  "node_modules",
+  "Binaries",
+  "Intermediate",
+  "DerivedDataCache",
+  "Saved",
+  ".vs",
+  ".idea",
+  "__pycache__",
+  ".venv",
+  "venv",
+  ".next",
+  ".nuxt",
+  ".turbo",
+  ".cache",
+];
+
 export function parseIgnoreFile(content: string): ReadonlyArray<IgnoreRule> {
   const rules: IgnoreRule[] = [];
   for (const rawLine of content.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
 
-    let pattern = trimmed;
+    // Perforce .p4ignore files on Windows commonly use backslash separators.
+    let pattern = trimmed.replaceAll("\\", "/");
     let negated = false;
     if (pattern.startsWith("!")) {
       negated = true;
@@ -138,19 +159,29 @@ export interface WalkWorkspaceFilesOptions {
   readonly rootDir: string;
   readonly metadataDirNames: ReadonlyArray<string>;
   readonly ignoreFileNames: ReadonlyArray<string>;
+  readonly defaultIgnoredDirNames?: ReadonlyArray<string>;
   readonly excludePaths?: ReadonlyArray<string>;
   readonly maxFiles?: number;
+  readonly signal?: AbortSignal;
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (!signal?.aborted) return;
+  throw signal.reason ?? new Error("Workspace walk aborted.");
 }
 
 export async function walkWorkspaceFiles(
   options: WalkWorkspaceFilesOptions,
 ): Promise<{ readonly paths: string[]; readonly truncated: boolean }> {
+  throwIfAborted(options.signal);
   const maxFiles = options.maxFiles ?? 100_000;
   const metadataSet = new Set(options.metadataDirNames);
+  const ignoredDirSet = new Set(options.defaultIgnoredDirNames ?? []);
   const excludePrefixes = (options.excludePaths ?? [])
     .map((p) => p.replaceAll("\\", "/").replace(/^\/+|\/+$/g, ""))
     .filter((p) => p.length > 0);
   const rules = await loadIgnoreRulesForRoot(options.rootDir, options.ignoreFileNames);
+  throwIfAborted(options.signal);
   const paths: string[] = [];
   let truncated = false;
 
@@ -158,6 +189,7 @@ export async function walkWorkspaceFiles(
     excludePrefixes.some((prefix) => relPosix === prefix || relPosix.startsWith(`${prefix}/`));
 
   const visit = async (dir: string, relPrefix: string): Promise<void> => {
+    throwIfAborted(options.signal);
     if (truncated) return;
     let entries;
     try {
@@ -165,13 +197,16 @@ export async function walkWorkspaceFiles(
     } catch {
       return;
     }
+    throwIfAborted(options.signal);
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const entry of entries) {
+      throwIfAborted(options.signal);
       if (truncated) return;
       if (metadataSet.has(entry.name)) continue;
+      const isDir = entry.isDirectory();
+      if (isDir && ignoredDirSet.has(entry.name)) continue;
       const relPosix = relPrefix.length === 0 ? entry.name : `${relPrefix}/${entry.name}`;
       if (isExcluded(relPosix)) continue;
-      const isDir = entry.isDirectory();
       if (isPathIgnored(relPosix, isDir, rules)) continue;
       if (isDir) {
         await visit(NodePath.join(dir, entry.name), relPosix);
